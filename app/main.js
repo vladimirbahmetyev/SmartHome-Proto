@@ -1,14 +1,21 @@
-import {app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Tray} from 'electron';
+import {app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, Tray} from 'electron';
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import QRCode from 'qrcode';
+import {AsusLights, runHelper} from '../asusAdapter/index.js';
 import {Engine} from '../engine.js';
+import {LedStrip} from '../ledStripAdapter/index.js';
 import {probe, scan} from '../ledStripAdapter/discovery.js';
+import {RemoteServer, createToken} from '../remote/index.js';
 import {cleanDevice, projectSecrets, readSecrets} from '../ledStripAdapter/index.js';
 
 const here = import.meta.dirname;
 const asset = name => path.join(here, 'assets', name);
 const settingsFile = path.join(app.getPath('userData'), 'settings.json');
 const secretsFile = path.join(app.getPath('userData'), 'secrets.json');
+const remoteFile = path.join(app.getPath('userData'), 'remote.json');
+const asusFile = path.join(app.getPath('userData'), 'asus.json');
 const uiFile = path.join(here, 'ui', 'index.html');
 
 const loginItem = {
@@ -17,6 +24,8 @@ const loginItem = {
     args: app.isPackaged ? ['--hidden'] : [app.getAppPath(), '--hidden'],
 };
 
+let remote;
+let remoteSettings = {enabled: false, token: null};
 let engine, tray, window, saveTimer, trayKey;
 let quitting = false;
 let moved = false;
@@ -45,6 +54,33 @@ function loadDevices() {
     return [];
 }
 
+// Помощник может работать ещё минуту после выхода, возвращая управление Armoury Crate.
+// Запускаем копию, чтобы он не мешал обновить программу.
+function asusHelper() {
+    const source = path.join(app.getAppPath().replace(/app\.asar$/, 'app.asar.unpacked'), 'build/Release/asus-light.exe');
+    if (!fs.existsSync(source)) return null;
+    const folder = path.join(app.getPath('userData'), 'helper');
+    const name = `asus-light-${createHash('sha256').update(fs.readFileSync(source)).digest('hex').slice(0, 12)}.exe`;
+    const target = path.join(folder, name);
+    fs.mkdirSync(folder, {recursive: true});
+    for (const old of fs.readdirSync(folder)) {
+        if (old !== name) fs.rm(path.join(folder, old), () => {});   // занятый файл удалим в другой раз
+    }
+    if (!fs.existsSync(target)) fs.copyFileSync(source, target);
+    return target;
+}
+
+function loadAsus() {
+    let devices = [];
+    try {
+        devices = JSON.parse(fs.readFileSync(asusFile, 'utf8'));
+    } catch {
+        // ещё не включали
+    }
+    const file = asusHelper();
+    return new AsusLights(Array.isArray(devices) ? devices : [], file && runHelper(file));
+}
+
 function writeJson(file, value) {
     fs.mkdirSync(path.dirname(file), {recursive: true});
     fs.writeFileSync(file + '.tmp', JSON.stringify(value, null, 2));
@@ -56,7 +92,7 @@ async function saveDevice(input, force) {
     const old = engine.devices.find(d => d.id === input?.originalId);
     let device;
     try {
-        device = cleanDevice({...input, key: input?.key || old?.key, x: old?.x, y: old?.y}, engine.devices.length);
+        device = cleanDevice({...input, key: input?.key || old?.key, x: old?.x, y: old?.y, sector: old?.sector}, engine.devices.length);
     } catch (error) {
         return {error: error.message};
     }
@@ -72,7 +108,7 @@ async function saveDevice(input, force) {
     }
     // Пока шла проверка, лампу могли передвинуть или удалить: берём свежий список.
     const current = engine.devices.find(d => d.id === input.originalId);
-    if (current) Object.assign(device, {x: current.x, y: current.y});
+    if (current) Object.assign(device, {x: current.x, y: current.y, sector: current.sector});
     engine.setDevices(current ? engine.devices.map(d => d === current ? device : d) : [...engine.devices, device]);
     writeJson(secretsFile, engine.devices);
     return {ok: true, id: device.id};
@@ -81,7 +117,10 @@ async function saveDevice(input, force) {
 function saveSettings() {
     clearTimeout(saveTimer);
     writeJson(settingsFile, engine.settings);
-    if (moved) writeJson(secretsFile, engine.devices);
+    if (moved) {
+        writeJson(secretsFile, engine.devices);
+        writeJson(asusFile, engine.asus.devices);
+    }
     moved = false;
 }
 
@@ -98,6 +137,7 @@ const fullState = () => ({...engine.state(), autostart: autostart()});
 
 function publish() {
     if (window?.isVisible()) window.webContents.send('state', fullState());
+    remote?.sendState();
     updateTray();
 }
 
@@ -111,11 +151,77 @@ function update(patch) {
     saveSoon();
 }
 
+function moveDevice(id, x, y) {
+    engine.moveDevice(id, x, y);
+    moved = true;
+    saveSoon();
+}
+
+function placeDevice(id, sector) {
+    engine.placeDevice(id, sector);
+    moved = true;
+    saveSoon();
+    publish();
+}
+
+function updatePcDevice(id, change) {
+    engine.updatePcDevice(id, change);
+    moved = true;
+    saveSoon();
+}
+
+// ---------- Управление с телефона ----------
+function startRemote() {
+    remote = new RemoteServer({
+        // Телефону не нужны IP ламп: меньше данных уходит в сеть.
+        getState: () => {
+            const state = fullState();
+            return {...state, devices: state.devices.map(({ip, ...device}) => device)};
+        },
+        actions: {
+            update,
+            moveDevice: (id, x, y) => {
+                moveDevice(id, x, y);
+                publish();
+            },
+            placeDevice,
+            identify: id => engine.identify(id),
+        },
+    });
+    try {
+        const saved = JSON.parse(fs.readFileSync(remoteFile, 'utf8'));
+        if (typeof saved.token === 'string' && saved.token.length >= 32) remoteSettings = {enabled: saved.enabled === true, token: saved.token};
+    } catch {
+        // ещё не включали
+    }
+    if (remoteSettings.enabled) remote.start(remoteSettings.token);
+}
+
+async function changeRemote({enabled, reset} = {}) {
+    if (typeof enabled === 'boolean') remoteSettings.enabled = enabled;
+    if (reset || !remoteSettings.token) remoteSettings.token = createToken();
+    if (typeof enabled === 'boolean' || reset) {
+        writeJson(remoteFile, remoteSettings);
+        remote.stop();
+        if (remoteSettings.enabled) {
+            const ready = new Promise(resolve => remote.once('change', resolve));
+            remote.start(remoteSettings.token);
+            await ready;
+        }
+    }
+    const link = await remote.link();
+    const modules = link && QRCode.create(link, {errorCorrectionLevel: 'M'}).modules;
+    return {
+        enabled: remoteSettings.enabled, error: remote.error, link,
+        code: modules && {size: modules.size, data: [...modules.data]},
+    };
+}
+
 function showWindow() {
     if (!window) {
         window = new BrowserWindow({
             width: 920,
-            height: 620,
+            height: 750,
             useContentSize: true,
             resizable: false,
             maximizable: false,
@@ -143,18 +249,19 @@ function showWindow() {
 }
 
 function updateTray() {
-    const {settings, devices} = engine.state();
+    const {settings, devices: all, pc} = engine.state();
+    const devices = all.filter(d => d.used);
     const online = devices.filter(d => d.connected).length;
     const auto = autostart();
     // Меню пересоздаём только при реальном изменении, иначе открытое меню закрывалось бы.
-    const key = JSON.stringify([settings.power, settings.mode, online, devices.length, auto]);
+    const key = JSON.stringify([settings.power, settings.mode, settings.pcLights, online, devices.length, auto]);
     if (key === trayKey) return;
     trayKey = key;
 
     const mode = (id, label) => ({
         label, type: 'radio', checked: settings.mode === id, click: () => update({mode: id, power: true}),
     });
-    tray.setToolTip(`Подсветка: ${settings.power ? 'включена' : 'выключена'}, ламп на связи ${online}/${devices.length}`);
+    tray.setToolTip(`Подсветка: ${settings.power ? 'включена' : 'выключена'}, на связи ${online}/${devices.length}`);
     tray.setContextMenu(Menu.buildFromTemplate([
         {label: 'Открыть', click: showWindow},
         {type: 'separator'},
@@ -163,6 +270,9 @@ function updateTray() {
         mode('screen', 'Цвет с монитора'),
         mode('color', 'Один цвет'),
         mode('white', 'Белый свет'),
+        ...(pc.available ? [{type: 'separator'}, {
+            label: 'Синхронизировать подсветку ПК', type: 'checkbox', checked: settings.pcLights, click: item => update({pcLights: item.checked}),
+        }] : []),
         {type: 'separator'},
         {label: 'Запускать вместе с Windows', type: 'checkbox', checked: auto, click: item => setAutostart(item.checked)},
         {label: 'Выход', click: () => app.quit()},
@@ -170,13 +280,19 @@ function updateTray() {
 }
 
 function start() {
-    engine = new Engine(loadSettings(), loadDevices());
+    engine = new Engine(loadSettings(), loadDevices(), new LedStrip(), loadAsus());
+    engine.asus.on('found', () => {
+        moved = true;
+        saveSoon();
+    });
+    powerMonitor.on('resume', () => engine.asus.wake());
     tray = new Tray(nativeImage.createFromPath(asset('tray.png')));
     tray.on('click', showWindow);
 
     engine.on('change', publish);
     engine.on('preview', preview => {
         if (window?.isVisible()) window.webContents.send('preview', preview);
+        remote.sendPreview(preview);
     });
     ipcMain.handle('state', fullState);
     ipcMain.on('update', (_event, patch) => update(patch));
@@ -186,15 +302,15 @@ function start() {
         engine.setDevices(engine.devices.filter(d => d.id !== id));
         writeJson(secretsFile, engine.devices);
     });
-    ipcMain.on('device:move', (_event, id, x, y) => {
-        engine.moveDevice(id, x, y);
-        moved = true;
-        saveSoon();
-    });
+    ipcMain.on('device:move', (_event, id, x, y) => moveDevice(id, x, y));
+    ipcMain.on('device:place', (_event, id, sector) => placeDevice(id, sector));
+    ipcMain.on('device:pc', (_event, id, change) => updatePcDevice(id, change));
+    ipcMain.handle('remote', (_event, change) => changeRemote(change));
     ipcMain.on('device:identify', (_event, id) => engine.identify(id));
     ipcMain.on('autostart', (_event, on) => setAutostart(on === true));
 
     updateTray();
+    startRemote();
     engine.start();
     if (!process.argv.includes('--hidden')) showWindow();
 }
@@ -209,6 +325,7 @@ if (!app.requestSingleInstanceLock()) {
         quitting = true;
         if (!engine) return;
         saveSettings();
+        remote.stop();
         engine.stop();
     });
     app.whenReady().then(start).catch(error => {

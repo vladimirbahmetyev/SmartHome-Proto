@@ -8,7 +8,10 @@ contextBridge.exposeInMainWorld('lights', {
     saveDevice: (device, force) => ipcRenderer.invoke('device:save', device, force),
     removeDevice: id => ipcRenderer.invoke('device:remove', id),
     moveDevice: (id, x, y) => ipcRenderer.send('device:move', id, x, y),
+    placeDevice: (id, sector) => ipcRenderer.send('device:place', id, sector),
+    updatePcDevice: (id, change) => ipcRenderer.send('device:pc', id, change),
     identify: id => ipcRenderer.send('device:identify', id),
+    remote: change => ipcRenderer.invoke('remote', change),
     onState: callback => ipcRenderer.on('state', (_event, state) => callback(state)),
     onPreview: callback => ipcRenderer.on('preview', (_event, preview) => callback(preview)),
 });

@@ -80,6 +80,31 @@ export function lampWeights({x, y}, {width, height}) {
     return weights;
 }
 
+// Секторы вокруг экрана, как у Ambilight: лампа повторяет только свой край картинки.
+// Клетки сетки: [первый столбец, последний, первая строка, последняя].
+const SECTOR_CELLS = {
+    'top-left': [0, 3, 0, 2], top: [4, 11, 0, 1], 'top-right': [12, 15, 0, 2],
+    left: [0, 2, 2, 6], right: [13, 15, 2, 6],
+    'bottom-left': [0, 3, 6, 8], bottom: [4, 11, 7, 8], 'bottom-right': [12, 15, 6, 8],
+};
+export const SECTORS = Object.keys(SECTOR_CELLS);
+
+export function sectorWeights(sector) {
+    const [left, right, top, bottom] = SECTOR_CELLS[sector];
+    return Float64Array.from({length: GRID.cols * GRID.rows}, (_, i) => {
+        const col = i % GRID.cols, row = Math.floor(i / GRID.cols);
+        return col >= left && col <= right && row >= top && row <= bottom ? 1 : 0;
+    });
+}
+
+// Клавиатура лежит под монитором: её зоны слева направо повторяют нижний край экрана.
+export const KEYBOARD_ZONES = 8;
+export const keyboardWeights = Array.from({length: KEYBOARD_ZONES}, (_, zone) =>
+    Float64Array.from({length: GRID.cols * GRID.rows}, (_, i) => {
+        const col = i % GRID.cols, row = Math.floor(i / GRID.cols);
+        return Math.floor(col * KEYBOARD_ZONES / GRID.cols) === zone && row >= GRID.rows - 3 ? 1 : 0;
+    }));
+
 export function zoneColor(cells, weights) {
     let r = 0, g = 0, b = 0, total = 0;
     for (let i = 0, c = 0; c < cells.length; i++, c += 4) {
@@ -114,6 +139,14 @@ export function rgbToHsv([r, g, b]) {
         else h = (r - g) / delta + 4;
     }
     return {h: h * 60, s: max === 0 ? 0 : delta / max, v: max / 255};
+}
+
+export function hsvToRgb({h, s, v}) {
+    const channel = n => {
+        const k = (n + h / 60) % 6;
+        return 255 * v * (1 - s * Math.max(0, Math.min(k, 4 - k, 1)));
+    };
+    return [channel(5), channel(3), channel(1)];
 }
 
 export function hexToRgb(hex) {

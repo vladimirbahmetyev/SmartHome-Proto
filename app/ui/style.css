@@ -30,15 +30,22 @@ header, footer { display: flex; align-items: center; justify-content: space-betw
 h1 { margin: 0; font-size: 20px; font-weight: 600; }
 #status { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
 
-/* Сцена в масштабе: 260px = 1 метр, центр монитора в центре сцены */
-#scene { position: relative; height: 100vh; background: #101115; color: #9a9da6; overflow: hidden; }
+/* Сцена в масштабе: --meter = 1 метр (ставит renderer.js), центр монитора в центре сцены */
+#scene { --meter: 260px; position: relative; height: 100vh; background: #101115; color: #9a9da6; overflow: hidden; }
 #scene > * { position: absolute; left: 50%; top: 50%; translate: -50% -50%; }
 .ring { border-radius: 50%; border: 1px solid #2a2c33; font-size: 12px; }
-.ring.full { width: 520px; height: 520px; border-style: dashed; border-color: #42454e; }
-.ring.half { width: 260px; height: 260px; }
+.ring.full { width: calc(2 * var(--meter)); height: calc(2 * var(--meter)); border-style: dashed; border-color: #42454e; }
+.ring.half { width: var(--meter); height: var(--meter); }
 .ring span { position: absolute; left: 85.4%; top: 85.4%; translate: -50% -50%; padding: 0 6px; background: #101115; white-space: nowrap; }
 #monitor { border-radius: 5px; background: #1c1d21; outline: 2px solid #3d4048; }
 #scene #hint { top: auto; bottom: 0; translate: -50%; margin: 0 0 6px; font-size: 12px; white-space: nowrap; }
+
+#scene #arrange { left: 12px; top: 12px; translate: none; z-index: 3; }
+#sectors { display: grid; }
+#sectors button { margin: 3px; padding: 0; border-radius: 8px; border: 1px solid #565a66; background: rgb(255 255 255 / .06); }
+#sectors button:hover { border-color: #9a9da6; }
+#sectors .chosen { border: 2px solid #60cdff; background: rgb(96 205 255 / .2); }
+#sectors button:focus-visible { outline: 3px solid #fff; }
 
 .lamp { width: 0; height: 0; touch-action: none; cursor: grab; }
 .lamp:active { cursor: grabbing; }
@@ -114,6 +121,19 @@ section { display: flex; flex-direction: column; gap: 16px; }
 .custom input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
 .custom:focus-within { outline: 2px solid var(--text); outline-offset: 2px; }
 
+.pc { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.pc small { display: block; color: var(--muted); font-size: 12px; }
+.pc small:empty { display: none; }
+.lamp.pc-device .dot { border-radius: 9px; }
+.lamp.keyboard { cursor: default; }
+.lamp.keyboard .dot { width: calc(.46 * var(--meter)); left: calc(-.23 * var(--meter)); height: 28px; top: -14px; background: var(--bar); }
+.lamp.keyboard.dark .dot { background: #2b2d34; }
+#light { overflow-y: auto; scrollbar-width: thin; }
+.part { display: flex; align-items: center; gap: 8px; }
+.part input { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); }
+#list li.unused .head { opacity: .6; }
+.name { font: inherit; width: 100%; padding: 5px 8px; border-radius: 5px; border: 1px solid var(--line); background: var(--bg); color: var(--text); user-select: text; }
+
 .slider { display: grid; grid-template-columns: 1fr auto; row-gap: 6px; }
 .slider output { color: var(--muted); font-variant-numeric: tabular-nums; }
 .slider input { grid-column: 1 / -1; width: 100%; margin: 0; accent-color: var(--accent); }
@@ -129,4 +149,29 @@ section { display: flex; flex-direction: column; gap: 16px; }
 
 footer { border-top: 1px solid var(--line); padding-top: 14px; }
 :is(.switch, .segments) input:focus-visible + span, .swatch:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+#remoteDialog { width: 340px; }
+#remoteReady { display: grid; justify-items: center; gap: 8px; }
+#qr { width: 240px; height: 240px; image-rendering: pixelated; border-radius: 8px; }
+
+/* Страница на телефоне: пока не нажали «Изменить расположение», лампы не мешают прокрутке */
+.remote:not(.arranging) :is(.lamp, .lamp .dot) { touch-action: auto; cursor: default; }
+.remote :is(#phone, footer, #add) { display: none; }
+.remote .offline #status { color: transparent; }
+.remote .offline #status::after { content: "Нет связи с компьютером, жду…"; color: light-dark(#c42b1c, #ff99a4); float: left; }
+@media (max-width: 860px) {
+    body { height: auto; min-height: 100dvh; display: flex; flex-direction: column; overflow: auto; font-size: 16px; }
+    aside { height: auto; padding: 20px 16px; gap: 20px; }
+    main, section { gap: 20px; }
+    #scene { order: 2; flex: none; width: 100%; height: calc(100vw + 100px); }
+    #light { overflow: visible; }
+    #scene #arrange { left: 50%; translate: -50%; top: 4px; padding: 11px 20px; }
+    .segments span { padding: 11px 0; }
+    .slider { row-gap: 10px; }
+    .slider input { height: 28px; }
+    #list .head { padding: 13px 14px; }
+    #list .more button { padding: 11px 4px; }
+    .lamp .glow { width: 160px; height: 160px; left: -80px; top: -80px; }
+    .lamp .dot { width: 44px; height: 44px; left: -22px; top: -22px; }
+    .lamp .tag { top: 27px; }
+}
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

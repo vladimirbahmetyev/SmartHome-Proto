@@ -2,6 +2,7 @@ import {EventEmitter} from 'node:events';
 import fs from 'node:fs';
 import {isIPv4} from 'node:net';
 import TuyAPI from 'tuyapi';
+import {SECTORS} from '../displayAdapter/color.js';
 
 // Параметры (DPS) ламп:
 // 20 - вкл/выкл, 21 - режим white/colour, 22 - яркость белого 10-1000,
@@ -35,7 +36,8 @@ export function cleanDevice(input, index = 0) {
     if (!VERSIONS.includes(version)) throw new Error(`Протокол ${version} не поддерживается`);
     const placed = Number.isFinite(input.x) && Number.isFinite(input.y);
     const [x, y] = placed ? [input.x, input.y] : START_POSITIONS[index % START_POSITIONS.length];
-    return {id, key, ip, version, name: text(input.name).slice(0, 40) || `Лампа ${index + 1}`, ...clampPosition(x, y)};
+    const sector = SECTORS.includes(input.sector) ? input.sector : null;   // null - лампа стоит свободно, в точке x, y
+    return {id, key, ip, version, name: text(input.name).slice(0, 40) || `Лампа ${index + 1}`, ...clampPosition(x, y), sector};
 }
 
 // Файл с лампами: [{"id": "...", "key": "...", "ip": "..."}], остальное необязательно.

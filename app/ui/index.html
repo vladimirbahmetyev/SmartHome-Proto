@@ -2,8 +2,11 @@
 <html lang="ru">
 <head>
     <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#202020">
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'">
     <title>Подсветка</title>
+    <link rel="icon" href="icon.png">
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -11,7 +14,9 @@
     <div class="ring half"><span>50 см</span></div>
     <div class="ring full"><span>1 м</span></div>
     <canvas id="monitor" width="16" height="9"></canvas>
-    <p id="hint">Перетащи лампы так, как они стоят вокруг монитора</p>
+    <div id="sectors" role="group" aria-label="Секторы вокруг экрана" hidden></div>
+    <p id="hint"></p>
+    <button type="button" id="arrange" aria-pressed="false"></button>
 </div>
 
 <aside>
@@ -34,6 +39,8 @@
             <label><input type="radio" name="mode" value="color"><span>Цвет</span></label>
             <label><input type="radio" name="mode" value="white"><span>Белый</span></label>
         </div>
+        <label class="pc" id="pcRow"><span>Синхронизировать подсветку ПК<small id="pcNote" role="status"></small></span>
+            <span class="switch"><input type="checkbox" id="pcLights"><span></span></span></label>
         <section data-mode="color" class="colors">
             <div id="presets"></div>
             <label class="swatch custom" title="Свой цвет"><input type="color" id="color" aria-label="Свой цвет"></label>
@@ -41,12 +48,18 @@
         <label class="slider">Яркость <output></output>
             <input type="range" id="brightness" min="1" max="100" data-unit="%"></label>
         <section data-mode="screen">
+            <div class="segments" role="radiogroup" aria-label="Как раздавать цвет экрана">
+                <label><input type="radio" name="mono" value=""><span>По расположению</span></label>
+                <label><input type="radio" name="mono" value="1"><span>Один цвет на всё</span></label>
+            </div>
             <label class="slider">Усиление света <output></output>
                 <input type="range" id="gain" min="100" max="500" step="10" data-unit="%"></label>
             <label class="slider">Яркость на чёрном экране <output></output>
                 <input type="range" id="minBrightness" min="1" max="50" data-unit="%"></label>
             <label class="slider">Насыщенность <output></output>
                 <input type="range" id="saturation" min="50" max="200" step="5" data-unit="%"></label>
+            <label class="slider" id="keyboardRow">Сочность клавиатуры <output></output>
+                <input type="range" id="keyboardBoost" min="100" max="300" step="10" data-unit="%"></label>
             <label class="slider">Плавность <output></output>
                 <input type="range" id="smoothing" min="0" max="2000" step="50" data-unit=" мс"></label>
         </section>
@@ -60,6 +73,7 @@
             <input type="range" id="screenInches" min="13" max="65" data-unit="″"></label>
     </main>
 
+    <button type="button" id="phone">Управление с телефона</button>
     <footer>
         <label for="autostart">Запускать вместе с Windows</label>
         <label class="switch"><input type="checkbox" id="autostart"><span></span></label>
@@ -93,6 +107,25 @@
         </div>
     </form>
 </dialog>
+<dialog id="remoteDialog" aria-labelledby="remoteTitle">
+    <form method="dialog">
+        <header>
+            <h2 id="remoteTitle">Управление с телефона</h2>
+            <span class="switch"><input type="checkbox" id="remoteOn" aria-label="Разрешить управление с телефона"><span></span></span>
+        </header>
+        <p id="remoteNote" class="note" role="status"></p>
+        <div id="remoteReady">
+            <canvas id="qr" role="img" aria-label="QR-код для входа с телефона"></canvas>
+            <p id="remoteLink" class="note"></p>
+        </div>
+        <div class="row end">
+            <button type="button" id="remoteReset" title="Старый код перестанет работать на всех телефонах">Сменить код</button>
+            <button type="button" id="remoteClose" class="primary">Готово</button>
+        </div>
+    </form>
+</dialog>
+<script type="module" src="remote.js"></script>
 <script type="module" src="renderer.js"></script>
+<script type="module" src="phone.js"></script>
 </body>
 </html>

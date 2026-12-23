@@ -8,11 +8,15 @@ files:
   - app/**
   - displayAdapter/*.js
   - ledStripAdapter/*.js
+  - remote/*.js
+  - asusAdapter/*.js
+  - build/Release/asus-light.exe
   - engine.js
   - build/Release/screen_capture.node
   - package.json
 asarUnpack:
   - "**/*.node"
+  - build/Release/asus-light.exe
 npmRebuild: false              # модуль на N-API, пересборка под Electron не нужна
 electronLanguages: [ru, en-US]
 publish: null
