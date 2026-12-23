@@ -1,21 +1,15 @@
-import {getAvColor} from "./displayAdapter/index.js";
-import {getDevice} from "./ledStripAdapter/index.js";
-import rgb from "rgb-hsv";
+// Запуск без окна: npm run cli
+import {Engine} from './engine.js';
+import {readSecrets} from './ledStripAdapter/index.js';
 
-const device = await getDevice();
+const engine = new Engine({}, readSecrets());
+engine.on('change', ({devices, captureError}) => {
+    console.log('Лампы на связи:', `${devices.filter(d => d.connected).length}/${devices.length}`,
+        captureError ? `| захват экрана: ${captureError}` : '');
+});
+engine.start();
 
-setInterval(async () => {
-    device.turnOn()
-    getAvColor().then(color => {
-        const saturation = rgb(...color)[1]
-        const brightness = rgb(...color)[2];
-        if(saturation < 10){
-            device.setWhiteMode()
-            device.setWhiteBrightness(brightness * 10)
-        } else {
-            device.setColourMode()
-            device.setColour(...color)
-        }
-    })
-}, 100)
-
+process.on('SIGINT', () => {
+    engine.stop();
+    process.exit(0);
+});

@@ -1,0 +1,32 @@
+appId: com.smarthome.ambilight
+productName: SmartHome Ambilight
+directories:
+  output: dist
+  buildResources: installer    # по умолчанию это build, но там лежит собранный C++ модуль
+# Белый список: ключи ламп (secrets.json) не должны попасть в установщик.
+files:
+  - app/**
+  - displayAdapter/*.js
+  - ledStripAdapter/*.js
+  - engine.js
+  - build/Release/screen_capture.node
+  - package.json
+asarUnpack:
+  - "**/*.node"
+npmRebuild: false              # модуль на N-API, пересборка под Electron не нужна
+electronLanguages: [ru, en-US]
+publish: null
+win:
+  icon: app/assets/icon.png
+  target:
+    - target: nsis
+      arch: x64
+nsis:
+  artifactName: SmartHome-Ambilight-Setup-${version}.${ext}
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  installerLanguages: [ru_RU]
+  language: "1049"
+  include: installer/installer.nsh
