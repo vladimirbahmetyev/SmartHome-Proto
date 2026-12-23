@@ -1,6 +1,7 @@
 import {EventEmitter} from 'node:events';
 import {ScreenCapture} from './displayAdapter/index.js';
 import {AsusLights, isKeyboard} from './asusAdapter/index.js';
+import {SleepGuard} from './asusAdapter/sleep.js';
 import {SECTORS, gridPreview, hexToRgb, hsvToRgb, keyboardWeights, lampWeights, rgbToHsv, screenSize, sectorWeights, smooth, zoneColor} from './displayAdapter/color.js';
 import {LedStrip, clampPosition, colourState, whiteState} from './ledStripAdapter/index.js';
 
@@ -16,6 +17,7 @@ export const DEFAULTS = {
     smoothing: 300,        // мс, плавность перехода (только режим screen)
     screenInches: 27,      // диагональ монитора, задаёт масштаб сцены
     mono: false,           // один средний цвет экрана на всё, а не по месту на сцене (только режим screen)
+    keepAwake: false,      // не давать беспроводным мыши и клавиатуре ASUS уснуть, пока их подсветка включена
     pcLights: false,       // синхронизировать подсветку ПК (устройства ASUS); иначе ими управляет Armoury Crate
 };
 
@@ -35,6 +37,7 @@ export function cleanSettings(input) {
     const out = {};
     if (typeof input?.power === 'boolean') out.power = input.power;
     if (typeof input?.pcLights === 'boolean') out.pcLights = input.pcLights;
+    if (typeof input?.keepAwake === 'boolean') out.keepAwake = input.keepAwake;
     if (typeof input?.mono === 'boolean') out.mono = input.mono;
     if (MODES.includes(input?.mode)) out.mode = input.mode;
     if (/^#[0-9a-f]{6}$/i.test(input?.color)) out.color = input.color;
@@ -71,7 +74,7 @@ export class Engine extends EventEmitter {
     #lastTick = 0;
     #timer = null;
 
-    constructor(settings = {}, devices = [], strip = new LedStrip(), asus = new AsusLights()) {
+    constructor(settings = {}, devices = [], strip = new LedStrip(), asus = new AsusLights(), guard = new SleepGuard()) {
         super();
         this.settings = {...DEFAULTS, ...cleanSettings(settings)};
         this.devices = [];
@@ -94,12 +97,14 @@ export class Engine extends EventEmitter {
             },
         });
         this.asus = asus;
+        this.guard = guard;
         this.asus.on('change', () => {
             this.#sync();
             this.#changed();
         });
         this.setDevices(devices);
         this.asus.setEnabled(this.settings.pcLights);
+        this.#guard();
     }
 
     // Лампы и включённые устройства ПК: всё, что стоит на сцене.
@@ -130,6 +135,13 @@ export class Engine extends EventEmitter {
         this.capture.stop();
         this.strip.close();
         this.asus.close();
+        this.guard.setEnabled(false);
+    }
+
+    // Когда подсветка выключена, мышь и клавиатура спят как обычно.
+    #guard() {
+        const {keepAwake, pcLights, power} = this.settings;
+        this.guard.setEnabled(keepAwake && pcLights && power);
     }
 
     update(patch) {
@@ -138,6 +150,7 @@ export class Engine extends EventEmitter {
         if ('power' in clean) this.strip.setPower(clean.power);
         if ('screenInches' in clean) this.#zones.forEach(zone => { zone.weights = null; });
         if ('pcLights' in clean) this.asus.setEnabled(clean.pcLights);
+        this.#guard();
         this.#sync();
         this.#changed();
     }

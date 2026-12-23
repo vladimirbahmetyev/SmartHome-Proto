@@ -1,7 +1,9 @@
 // Помощник для подсветки ASUS. Живёт в отдельном процессе: модули ASUS иногда падают
-// и не должны ронять программу. Запуск: asus-light.exe usb | sdk
+// и не должны ронять программу. Запуск: asus-light.exe usb | sdk | awake
 //   usb - материнская плата и её разъёмы, напрямую через USB-контроллер AURA
 //   sdk - видеокарта, мышь, клавиатура через ASUS Aura SDK
+//   awake [id=N,id=N] - не даёт беспроводным мыши и клавиатуре уснуть. N - прежний таймер сна, если он уже известен.
+//     Вывод: "@sleep <id> <N>" - таймер, который вернём; "@awake <id>" - сон отключён; "@restored <id>".
 // Ввод, по строке: "<id> <RRGGBB> [<RRGGBB> ...]"; несколько цветов - зоны слева направо. Конец ввода - вернуть управление и выйти.
 // Вывод: "@device <id> <число светодиодов>", "@ready", "@error <текст>",
 // "@missing <id>" - служба ASUS устройство знает, а SDK не показал; тогда выходим, если не указан ключ any. Прочие строки пишут модули ASUS.
@@ -14,6 +16,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
 abstract class Light {
@@ -74,6 +77,97 @@ class SdkLight : Light {
         for (int i = 0; i < Count; i++) Com.Set(leds[i], "Color", Blend(zones, (i % width + 0.5) / width));
         Com.Call(device, "Apply");
     }
+}
+
+// Таймер сна беспроводного устройства. Меняем только в его оперативной памяти, командой сохранения не пользуемся.
+class SleepTimer {
+    public const int Never = 0xFF;
+    public readonly string Id;
+    readonly string path;
+    readonly byte query, report;
+    readonly int battery, timer, alert;
+    readonly Func<byte, byte, byte[]> command;
+
+    // query - вторая половина запроса 0x12; battery, timer, alert - места в ответе.
+    public SleepTimer(string id, string path, byte report, byte query, int battery, int timer, int alert, Func<byte, byte, byte[]> command) {
+        Id = id;
+        this.path = path;
+        this.report = report;
+        this.query = query;
+        this.battery = battery;
+        this.timer = timer;
+        this.alert = alert;
+        this.command = command;
+    }
+
+    // Делает таймер равным value(текущий). Возвращает прежний и новый; null - устройство спит, выключено или не подключено.
+    public int[] Change(Func<int, int> value) {
+        using (var hid = Hid.Open(path)) {
+            if (hid == null) return null;
+            var before = Read(hid);
+            if (before == null) return null;
+            int target = value(before[timer]);
+            if (target == before[timer]) return new[] {target, target};
+            hid.Ask(Packet(command((byte)target, before[alert])), 2);
+            var after = Read(hid);
+            return after == null ? null : new[] {before[timer], (int)after[timer]};
+        }
+    }
+
+    byte[] Read(Hid hid) {
+        var reply = hid.Ask(Packet(new byte[] {0x12, query}), 2);
+        // Спящее устройство отвечает отказом или нулями.
+        if (reply == null || reply[battery] == 0 || reply[battery] > 100) return null;
+        return reply[timer] <= 4 || reply[timer] == Never ? reply : null;
+    }
+
+    byte[] Packet(byte[] data) {
+        var packet = new byte[data.Length + 1];
+        packet[0] = report;
+        data.CopyTo(packet, 1);
+        return packet;
+    }
+}
+
+// HID-канал с ответами: первый байт пакета - номер отчёта.
+class Hid : IDisposable {
+    readonly FileStream io;
+    readonly int inLength, outLength;
+
+    Hid(FileStream io, int inLength, int outLength) {
+        this.io = io;
+        this.inLength = inLength;
+        this.outLength = outLength;
+    }
+
+    public static Hid Open(string part) {
+        foreach (var path in AuraUsb.Paths()) {
+            if (path.IndexOf(part, StringComparison.OrdinalIgnoreCase) < 0) continue;
+            int input, output;
+            var stream = AuraUsb.Open(path, out input, out output);
+            if (stream != null) return new Hid(stream, input, output);
+        }
+        return null;
+    }
+
+    // Ответ начинается с тех же байтов, что и запрос; чужие пакеты пропускаем.
+    public byte[] Ask(byte[] packet, int match) {
+        var request = new byte[outLength];
+        packet.CopyTo(request, 0);
+        if (!io.WriteAsync(request, 0, outLength).Wait(500)) return null;
+        var end = DateTime.UtcNow.AddMilliseconds(500);
+        while (DateTime.UtcNow < end) {
+            var reply = new byte[inLength];
+            if (!io.ReadAsync(reply, 0, inLength).Wait(500)) return null;
+            if (reply[1] == 0xFF && reply[2] == 0xAA) return null;
+            bool same = true;
+            for (int i = 0; i <= match; i++) same &= reply[i] == packet[i];
+            if (same) return reply;
+        }
+        return null;
+    }
+
+    public void Dispose() { io.Dispose(); }
 }
 
 static class Com {
@@ -184,6 +278,70 @@ static class Program {
         return lights;
     }
 
+    const int AwakeCheck = 15000;   // мс: чаще самого короткого таймера сна
+    static readonly SleepTimer[] sleepers = {
+        new SleepTimer("asus-keyboard", "vid_0b05&pid_1ace&mi_02&col02", 2, 0x01, 6, 7, 10, (value, alert) => new byte[] {0x51, 0x38, 0, 0, value}),
+        new SleepTimer("asus-mouse", "vid_0b05&pid_1a1a&mi_00", 0, 0x07, 5, 6, 7, (value, alert) => new byte[] {0x51, 0x37, 0, 0, value, 0, alert}),
+    };
+
+    static int[] Change(SleepTimer device, Func<int, int> value) {
+        try {
+            return device.Change(value);
+        } catch (Exception) {
+            return null;   // приёмник вынули посреди обмена
+        }
+    }
+
+    // Компьютер засыпает или выключается: возвращаем таймер, чтобы устройства не светили от батареи впустую.
+    static void OnPower(bool leaving) {
+        lock (sleepers) {
+            paused = leaving;
+            if (leaving) Restore();
+        }
+        wake.Set();
+    }
+
+    static readonly Dictionary<string, int> before = new Dictionary<string, int>();
+    static bool paused;
+
+    static void KeepAwake(string saved) {
+        foreach (Match m in Regex.Matches(saved, "([a-z-]+)=([0-4])(?![0-9])")) before[m.Groups[1].Value] = int.Parse(m.Groups[2].Value);
+        var awake = new HashSet<string>();
+        // Подписка из отдельного MTA-потока: тогда .NET сам заводит окно для системных событий.
+        var events = new Thread(() => {
+            SystemEvents.SessionEnding += (s, e) => OnPower(true);
+            SystemEvents.PowerModeChanged += (s, e) => { if (e.Mode != PowerModes.StatusChange) OnPower(e.Mode == PowerModes.Suspend); };
+        }) {IsBackground = true};
+        events.SetApartmentState(ApartmentState.MTA);
+        events.Start();
+        Say("ready");
+        while (!closing) {
+            lock (sleepers) foreach (var device in sleepers) {
+                if (closing || paused) break;
+                // Прежний таймер сообщаем до замены: если нас прервут, программа сможет его вернуть.
+                var result = Change(device, now => {
+                    if (now != SleepTimer.Never) { before[device.Id] = now; Say("sleep " + device.Id + " " + now); }
+                    return SleepTimer.Never;
+                });
+                if (result != null && result[1] == SleepTimer.Never && awake.Add(device.Id)) Say("awake " + device.Id);
+            }
+            wake.WaitOne(AwakeCheck);
+        }
+        lock (sleepers) Restore();
+    }
+
+    static void Restore() {
+        foreach (var device in sleepers) {
+            int old;
+            if (!before.TryGetValue(device.Id, out old)) continue;
+            for (int attempt = 0; attempt < 3; attempt++) {
+                var result = Change(device, now => old);
+                if (result != null && result[1] == old) { Say("restored " + device.Id); break; }
+                Thread.Sleep(100);
+            }
+        }
+    }
+
     static void Run(bool usbMode, bool any) {
         object sdk = null;
         var lights = usbMode ? FindUsb() : FindSdk(out sdk, any);
@@ -220,7 +378,7 @@ static class Program {
     static void Start(string[] args) {
         output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
         var mode = args.Length > 0 ? args[0] : "";
-        if (mode != "usb" && mode != "sdk") return;
+        if (mode != "usb" && mode != "sdk" && mode != "awake") return;
         new Thread(Read) {IsBackground = true}.Start();
         // Прошлый помощник мог ещё не вернуть управление: ждём его.
         using (var single = new Mutex(false, "SmartHomeAmbilight-" + mode)) {
@@ -228,7 +386,8 @@ static class Program {
                 while (!single.WaitOne(200)) if (closing) return;
             } catch (AbandonedMutexException) { }
             try {
-                Run(mode == "usb", args.Length > 1 && args[1] == "any");
+                if (mode == "awake") KeepAwake(args.Length > 1 ? args[1] : "");
+                else Run(mode == "usb", args.Length > 1 && args[1] == "any");
             } catch (Exception e) {
                 Say("error " + e.Message.Replace('\n', ' ').Replace('\r', ' '));
             } finally {
@@ -252,7 +411,9 @@ public class AuraUsb:IDisposable{
  [DllImport("setupapi.dll")]static extern bool SetupDiDestroyDeviceInfoList(IntPtr s);
  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern SafeFileHandle CreateFile(string n,uint a,int s,IntPtr p,int c,uint f,IntPtr t);
  FileStream io;int inLen,outLen;public string Info="";public string Firmware="";public byte[] Table;
- static List<string> Paths(){var l=new List<string>();Guid g;HidD_GetHidGuid(out g);var s=SetupDiGetClassDevs(ref g,null,IntPtr.Zero,0x12);var d=new DID();d.cb=Marshal.SizeOf(typeof(DID));
+ internal static FileStream Open(string path,out int input,out int output){input=output=0;var h=CreateFile(path,0xC0000000,3,IntPtr.Zero,3,0x40000000,IntPtr.Zero);if(h.IsInvalid)return null;
+  IntPtr q;CAPS c;HidD_GetPreparsedData(h,out q);HidP_GetCaps(q,out c);HidD_FreePreparsedData(q);input=c.In;output=c.Out;if(c.In<16||c.Out<16){h.Dispose();return null;}return new FileStream(h,FileAccess.ReadWrite,1,true);}
+ internal static List<string> Paths(){var l=new List<string>();Guid g;HidD_GetHidGuid(out g);var s=SetupDiGetClassDevs(ref g,null,IntPtr.Zero,0x12);var d=new DID();d.cb=Marshal.SizeOf(typeof(DID));
   for(int i=0;SetupDiEnumDeviceInterfaces(s,IntPtr.Zero,ref g,i,ref d);i++){int n;SetupDiGetDeviceInterfaceDetail(s,ref d,IntPtr.Zero,0,out n,IntPtr.Zero);var b=Marshal.AllocHGlobal(n);Marshal.WriteInt32(b,IntPtr.Size==8?8:6);if(SetupDiGetDeviceInterfaceDetail(s,ref d,b,n,out n,IntPtr.Zero))l.Add(Marshal.PtrToStringUni(new IntPtr(b.ToInt64()+4)));Marshal.FreeHGlobal(b);}
   SetupDiDestroyDeviceInfoList(s);return l;}
  public AuraUsb(){foreach(var p in Paths()){if(p.IndexOf("vid_0b05&pid_19af",StringComparison.OrdinalIgnoreCase)<0)continue;

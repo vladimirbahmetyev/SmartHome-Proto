@@ -368,6 +368,8 @@ function render(next) {
     $('pcRow').hidden = !state.pc.available;
     $('keyboardRow').hidden = !state.devices.some(d => d.fixed && d.used);
     $('pcLights').checked = settings.pcLights;
+    $('awakeRow').hidden = !state.pc.available || !settings.pcLights;
+    $('keepAwake').checked = settings.keepAwake;
     $('pcNote').textContent = pcText(state.pc, settings.pcLights);
     $('autostart').checked = state.autostart;
     $('color').value = settings.color;
@@ -398,6 +400,7 @@ for (const [color, name] of Object.entries(PRESETS)) {
     $('presets').append(preset);
 }
 $('power').onchange = event => lights.update({power: event.target.checked});
+$('keepAwake').onchange = event => lights.update({keepAwake: event.target.checked});
 $('pcLights').onchange = event => lights.update({pcLights: event.target.checked});
 $('autostart').onchange = event => lights.autostart(event.target.checked);
 $('color').oninput = event => lights.update({color: event.target.value});

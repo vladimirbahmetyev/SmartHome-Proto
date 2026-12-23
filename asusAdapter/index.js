@@ -181,4 +181,4 @@ export class AsusLights extends EventEmitter {
     }
 }
 
-export const runHelper = file => (mode, any) => spawn(file, any ? [mode, 'any'] : [mode], {windowsHide: true, detached: true, stdio: ['pipe', 'pipe', 'ignore']});
+export const runHelper = file => (mode, any) => spawn(file, any ? [mode, any === true ? 'any' : any] : [mode], {windowsHide: true, detached: true, stdio: ['pipe', 'pipe', 'ignore']});

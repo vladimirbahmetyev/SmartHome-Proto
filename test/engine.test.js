@@ -12,7 +12,8 @@ import {RemoteServer, createToken} from '../remote/index.js';
 import {isPrivate} from '../remote/net.js';
 import {PassThrough} from 'node:stream';
 import {AsusLights} from '../asusAdapter/index.js';
-import {screenToKeyboard, DEFAULTS, Engine, cleanSettings, screenToLight} from '../engine.js';
+import {SleepGuard} from '../asusAdapter/sleep.js';
+import {DEFAULTS, screenToKeyboard, Engine, cleanSettings, screenToLight} from '../engine.js';
 
 const require = createRequire(import.meta.url);
 
@@ -338,4 +339,33 @@ test('сочность клавиатуры: цвет ярче и насыщен
     assert.equal(at([128, 128, 128], 300).s, 0);
     assert.ok(at([255, 40, 40], 300).v <= 0.6 + 1e-9);
     assert.ok(Math.abs(at([0, 0, 0], 300).v - 0.05) < 1e-9);
+});
+
+test('мышь и клавиатура не спят, только пока подсветка ПК включена; прежний таймер помним до возврата', async () => {
+    const runs = [];
+    const run = (mode, saved) => {
+        const child = Object.assign(new EventEmitter(), {stdin: new PassThrough(), stdout: new PassThrough()});
+        runs.push({mode, saved, child});
+        return child;
+    };
+    const guard = new SleepGuard(run, {'asus-mouse': 3, 'asus-keyboard': 255, bad: 1});
+    assert.deepEqual(guard.saved, {'asus-mouse': 3});
+    const {strip} = fakeStrip();
+    const engine = new Engine({mode: 'color', keepAwake: true}, [], strip, new AsusLights([], null), guard);
+    assert.equal(runs.length, 0);
+    engine.update({pcLights: true});
+    assert.deepEqual([runs[0].mode, runs[0].saved], ['awake', 'asus-mouse=3']);
+    const {child} = runs[0];
+    child.stdout.write('@sleep asus-keyboard 2\n@awake asus-keyboard\n');
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(guard.saved, {'asus-mouse': 3, 'asus-keyboard': 2});
+    engine.update({power: false});
+    assert.ok(child.stdin.writableEnded);
+    child.stdout.write('@restored asus-keyboard\n');
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(guard.saved, {'asus-mouse': 3});   // мышь спала: её таймер вернём позже
+    engine.update({power: true});
+    assert.equal(runs[1].saved, 'asus-mouse=3');
+    engine.stop();
+    assert.ok(runs[1].child.stdin.writableEnded);
 });

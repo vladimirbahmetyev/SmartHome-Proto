@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import QRCode from 'qrcode';
 import {AsusLights, runHelper} from '../asusAdapter/index.js';
+import {SleepGuard} from '../asusAdapter/sleep.js';
 import {Engine} from '../engine.js';
 import {LedStrip} from '../ledStripAdapter/index.js';
 import {probe, scan} from '../ledStripAdapter/discovery.js';
@@ -16,6 +17,7 @@ const settingsFile = path.join(app.getPath('userData'), 'settings.json');
 const secretsFile = path.join(app.getPath('userData'), 'secrets.json');
 const remoteFile = path.join(app.getPath('userData'), 'remote.json');
 const asusFile = path.join(app.getPath('userData'), 'asus.json');
+const sleepFile = path.join(app.getPath('userData'), 'asus-sleep.json');
 const uiFile = path.join(here, 'ui', 'index.html');
 
 const loginItem = {
@@ -77,8 +79,17 @@ function loadAsus() {
     } catch {
         // ещё не включали
     }
+    let sleep = {};
+    try {
+        sleep = JSON.parse(fs.readFileSync(sleepFile, 'utf8'));
+    } catch {
+        // таймер сна не меняли
+    }
     const file = asusHelper();
-    return new AsusLights(Array.isArray(devices) ? devices : [], file && runHelper(file));
+    const run = file && runHelper(file);
+    const guard = new SleepGuard(run, sleep);
+    guard.on('change', () => writeJson(sleepFile, guard.saved));
+    return [new AsusLights(Array.isArray(devices) ? devices : [], run), guard];
 }
 
 function writeJson(file, value) {
@@ -280,7 +291,7 @@ function updateTray() {
 }
 
 function start() {
-    engine = new Engine(loadSettings(), loadDevices(), new LedStrip(), loadAsus());
+    engine = new Engine(loadSettings(), loadDevices(), new LedStrip(), ...loadAsus());
     engine.asus.on('found', () => {
         moved = true;
         saveSoon();
