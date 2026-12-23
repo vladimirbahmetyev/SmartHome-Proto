@@ -1,7 +1,8 @@
 // Помощник для подсветки ASUS. Живёт в отдельном процессе: модули ASUS иногда падают
-// и не должны ронять программу. Запуск: asus-light.exe usb | sdk | awake
+// и не должны ронять программу. Запуск: asus-light.exe usb | hid | sdk | awake
 //   usb - материнская плата и её разъёмы, напрямую через USB-контроллер AURA
-//   sdk - видеокарта, мышь, клавиатура через ASUS Aura SDK
+//   hid - беспроводные клавиатура и мышь, напрямую через их приёмники: без долгого поиска в SDK
+//   sdk - видеокарта и всё, чего нет в hid, через ASUS Aura SDK
 //   awake [id=N,id=N] - не даёт беспроводным мыши и клавиатуре уснуть. N - прежний таймер сна, если он уже известен.
 //     Вывод: "@sleep <id> <N>" - таймер, который вернём; "@awake <id>" - сон отключён; "@restored <id>".
 // Ввод, по строке: "<id> <RRGGBB> [<RRGGBB> ...]"; несколько цветов - зоны слева направо. Конец ввода - вернуть управление и выйти.
@@ -56,6 +57,86 @@ class UsbLight : Light {
         var colors = new uint[Count];
         for (int i = 0; i < Count; i++) colors[i] = Blend(zones, (i + 0.5) / Count);
         usb.Colors(channel, colors);
+    }
+}
+
+// Клавиатура или мышь через беспроводной приёмник. Спящее или отключённое устройство просто пропускает цвета.
+abstract class HidLight : Light {
+    readonly string path;
+    Hid hid;
+
+    protected HidLight(string id, string path, int count) {
+        Id = id;
+        this.path = path;
+        Count = count;
+    }
+
+    protected abstract IEnumerable<byte[]> Packets(uint[] zones);
+
+    public override void Show(uint[] zones) {
+        try {
+            if (hid == null) hid = Hid.Open(path);
+            if (hid == null) return;
+            foreach (var packet in Packets(zones)) if (!hid.Send(packet)) throw new IOException();
+        } catch (Exception) {   // приёмник вынули: откроем заново при следующем цвете
+            if (hid != null) hid.Dispose();
+            hid = null;
+        }
+    }
+}
+
+// ROG Strix Scope II 96 Wireless. Номер светодиода: столбец * 8 + ряд.
+class KeyboardLight : HidLight {
+    public const string Receiver = "vid_0b05&pid_1ace&mi_02&col02";
+    const int Columns = 19, PerPacket = 14;
+    static readonly byte[] leds = {
+        0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 136,
+        1, 9, 17, 25, 33, 41, 49, 57, 65, 73, 81, 89, 97, 105, 121, 129, 137, 145,
+        2, 10, 18, 26, 34, 42, 50, 58, 66, 74, 82, 90, 98, 106, 122, 130, 138, 146,
+        3, 11, 19, 27, 35, 43, 51, 59, 67, 75, 83, 91, 99, 107, 123, 131, 139,
+        4, 12, 20, 28, 36, 44, 52, 60, 68, 76, 84, 92, 100, 116, 124, 132, 140, 148,
+        5, 13, 21, 45, 53, 61, 85, 93, 101, 109, 117, 125, 133, 141,
+    };
+
+    public KeyboardLight() : base("asus-keyboard", Receiver, leds.Length) { }
+
+    protected override IEnumerable<byte[]> Packets(uint[] zones) {
+        for (int start = 0; start < leds.Length; start += PerPacket) {
+            int count = Math.Min(PerPacket, leds.Length - start);
+            var packet = new byte[5 + count * 4];
+            packet[0] = 2; packet[1] = 0xC0; packet[2] = 0x81; packet[3] = (byte)count;
+            for (int i = 0; i < count; i++) {
+                uint color = Blend(zones, (leds[start + i] / 8 + 0.5) / Columns);
+                packet[5 + i * 4] = leds[start + i];
+                packet[6 + i * 4] = (byte)color;
+                packet[7 + i * 4] = (byte)(color >> 8);
+                packet[8 + i * 4] = (byte)(color >> 16);
+            }
+            yield return packet;
+        }
+    }
+}
+
+// ROG Chakram X: 7 светодиодов подсветки снизу, логотип и колесо.
+class MouseLight : HidLight {
+    public const string Receiver = "vid_0b05&pid_1a1a&mi_00";
+    const int Leds = 9, PerPacket = 5;
+
+    public MouseLight() : base("asus-mouse", Receiver, Leds) { }
+
+    protected override IEnumerable<byte[]> Packets(uint[] zones) {
+        for (int start = 0; start < Leds; start += PerPacket) {
+            int count = Math.Min(PerPacket, Leds - start);
+            var packet = new byte[6 + count * 3];
+            packet[1] = 0x51; packet[2] = 0x29; packet[3] = (byte)count; packet[5] = (byte)start;
+            for (int i = 0; i < count; i++) {
+                uint color = Blend(zones, (start + i + 0.5) / Leds);
+                packet[6 + i * 3] = (byte)color;
+                packet[7 + i * 3] = (byte)(color >> 8);
+                packet[8 + i * 3] = (byte)(color >> 16);
+            }
+            yield return packet;
+        }
     }
 }
 
@@ -140,6 +221,10 @@ class Hid : IDisposable {
         this.outLength = outLength;
     }
 
+    public static bool Exists(string part) {
+        return AuraUsb.Paths().Exists(path => path.IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0);
+    }
+
     public static Hid Open(string part) {
         foreach (var path in AuraUsb.Paths()) {
             if (path.IndexOf(part, StringComparison.OrdinalIgnoreCase) < 0) continue;
@@ -150,11 +235,15 @@ class Hid : IDisposable {
         return null;
     }
 
-    // Ответ начинается с тех же байтов, что и запрос; чужие пакеты пропускаем.
-    public byte[] Ask(byte[] packet, int match) {
+    public bool Send(byte[] packet) {
         var request = new byte[outLength];
         packet.CopyTo(request, 0);
-        if (!io.WriteAsync(request, 0, outLength).Wait(500)) return null;
+        return io.WriteAsync(request, 0, outLength).Wait(500);
+    }
+
+    // Ответ начинается с тех же байтов, что и запрос; чужие пакеты пропускаем.
+    public byte[] Ask(byte[] packet, int match) {
+        if (!Send(packet)) return null;
         var end = DateTime.UtcNow.AddMilliseconds(500);
         while (DateTime.UtcNow < end) {
             var reply = new byte[inLength];
@@ -243,13 +332,21 @@ static class Program {
         return lights;
     }
 
+    static List<Light> FindHid() {
+        var lights = new List<Light>();
+        if (Hid.Exists(KeyboardLight.Receiver)) lights.Add(new KeyboardLight());
+        if (Hid.Exists(MouseLight.Receiver)) lights.Add(new MouseLight());
+        return lights;
+    }
+
     static List<Light> FindSdk(out object sdk, bool any) {
         var type = Type.GetTypeFromProgID("aura.sdk.1");
         if (type == null) throw new Exception("ASUS Aura SDK не установлен");
         sdk = Activator.CreateInstance(type);
-        var expected = Expected();
+        var direct = FindHid().ConvertAll(l => l.Id);   // их ведёт режим hid
+        var expected = Expected().FindAll(id => !direct.Contains(id));
         for (int attempt = 1; ; attempt++) {
-            var lights = List(sdk);
+            var lights = List(sdk, direct);
             var missing = expected.FindAll(id => !lights.Exists(l => l.Id == id));
             if (missing.Count == 0 || closing) return lights;
             if (attempt < 5) { Thread.Sleep(2000); continue; }
@@ -259,7 +356,7 @@ static class Program {
         }
     }
 
-    static List<Light> List(object sdk) {
+    static List<Light> List(object sdk, List<string> direct) {
         var all = Com.Call(sdk, "Enumerate", 0u);
         var lights = new List<Light>();
         for (int i = 0, n = Convert.ToInt32(Com.Get(all, "Count")); i < n; i++) {
@@ -272,6 +369,7 @@ static class Program {
                 case 0x90000: id = "asus-mouse"; break;
                 default: continue;   // память и монитор не трогаем, плату ведёт режим usb
             }
+            if (direct.Contains(id)) continue;
             if (lights.Exists(l => l.Id == id)) id += "-" + i;
             lights.Add(new SdkLight(id, device));
         }
@@ -280,8 +378,8 @@ static class Program {
 
     const int AwakeCheck = 15000;   // мс: чаще самого короткого таймера сна
     static readonly SleepTimer[] sleepers = {
-        new SleepTimer("asus-keyboard", "vid_0b05&pid_1ace&mi_02&col02", 2, 0x01, 6, 7, 10, (value, alert) => new byte[] {0x51, 0x38, 0, 0, value}),
-        new SleepTimer("asus-mouse", "vid_0b05&pid_1a1a&mi_00", 0, 0x07, 5, 6, 7, (value, alert) => new byte[] {0x51, 0x37, 0, 0, value, 0, alert}),
+        new SleepTimer("asus-keyboard", KeyboardLight.Receiver, 2, 0x01, 6, 7, 10, (value, alert) => new byte[] {0x51, 0x38, 0, 0, value}),
+        new SleepTimer("asus-mouse", MouseLight.Receiver, 0, 0x07, 5, 6, 7, (value, alert) => new byte[] {0x51, 0x37, 0, 0, value, 0, alert}),
     };
 
     static int[] Change(SleepTimer device, Func<int, int> value) {
@@ -342,9 +440,9 @@ static class Program {
         }
     }
 
-    static void Run(bool usbMode, bool any) {
+    static void Run(string mode, bool any) {
         object sdk = null;
-        var lights = usbMode ? FindUsb() : FindSdk(out sdk, any);
+        var lights = mode == "usb" ? FindUsb() : mode == "hid" ? FindHid() : FindSdk(out sdk, any);
         foreach (var light in lights) Say("device " + light.Id + " " + light.Count);
         Say("ready");
 
@@ -352,7 +450,7 @@ static class Program {
         var shown = new Dictionary<string, string>();
         try {
             while (!closing) {
-                bool signalled = wake.WaitOne(usbMode ? UsbRefresh : Timeout.Infinite);
+                bool signalled = wake.WaitOne(sdk == null ? UsbRefresh : Timeout.Infinite);
                 foreach (var light in lights) {
                     if (closing) break;
                     string color, old;
@@ -378,7 +476,7 @@ static class Program {
     static void Start(string[] args) {
         output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
         var mode = args.Length > 0 ? args[0] : "";
-        if (mode != "usb" && mode != "sdk" && mode != "awake") return;
+        if (Array.IndexOf(new[] {"usb", "hid", "sdk", "awake"}, mode) < 0) return;
         new Thread(Read) {IsBackground = true}.Start();
         // Прошлый помощник мог ещё не вернуть управление: ждём его.
         using (var single = new Mutex(false, "SmartHomeAmbilight-" + mode)) {
@@ -387,7 +485,7 @@ static class Program {
             } catch (AbandonedMutexException) { }
             try {
                 if (mode == "awake") KeepAwake(args.Length > 1 ? args[1] : "");
-                else Run(mode == "usb", args.Length > 1 && args[1] == "any");
+                else Run(mode, args.Length > 1 && args[1] == "any");
             } catch (Exception e) {
                 Say("error " + e.Message.Replace('\n', ' ').Replace('\r', ' '));
             } finally {

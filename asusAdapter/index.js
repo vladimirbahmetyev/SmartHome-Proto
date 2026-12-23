@@ -5,7 +5,7 @@ import {clampPosition} from '../ledStripAdapter/index.js';
 
 const RESTART_MIN = 5000;
 const RESTART_MAX = 120000;
-const HELPERS = ['usb', 'sdk'];   // плата с разъёмами; видеокарта, мышь и клавиатура
+const HELPERS = ['usb', 'hid', 'sdk'];   // плата с разъёмами; беспроводные мышь и клавиатура; видеокарта и остальное
 
 // Название и место на сцене для нового устройства, метры от центра экрана.
 const KNOWN = {
@@ -46,7 +46,7 @@ const hex = rgb => rgb.map(c => Math.min(255, Math.max(0, Math.round(c))).toStri
 // Подсветка ПК на устройствах ASUS. Работу делают процессы-помощники (native/asus-light.cs).
 export class AsusLights extends EventEmitter {
     #run;
-    #helpers = new Map();   // usb | sdk -> {child, ids, delay, timer, error, settled, missing, any}
+    #helpers = new Map();   // режим -> {child, ids, delay, timer, error, settled, missing, any}
     #sent = new Map();      // id -> последний отправленный цвет
 
     // run(mode, any) запускает помощника и возвращает процесс.
