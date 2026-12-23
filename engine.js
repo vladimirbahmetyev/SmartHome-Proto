@@ -2,7 +2,7 @@ import {EventEmitter} from 'node:events';
 import {ScreenCapture} from './displayAdapter/index.js';
 import {AsusLights, isKeyboard} from './asusAdapter/index.js';
 import {SleepGuard} from './asusAdapter/sleep.js';
-import {SECTORS, gridPreview, hexToRgb, hsvToRgb, keyboardWeights, lampWeights, rgbToHsv, screenSize, sectorWeights, smooth, zoneColor} from './displayAdapter/color.js';
+import {SECTORS, dominantColor, gridPreview, hexToRgb, hsvToRgb, keyboardWeights, lampWeights, rgbToHsv, screenSize, sectorWeights, smooth, zoneColor} from './displayAdapter/color.js';
 import {LedStrip, clampPosition, colourState, whiteState} from './ledStripAdapter/index.js';
 
 export const DEFAULTS = {
@@ -16,6 +16,7 @@ export const DEFAULTS = {
     keyboardBoost: 200,    // %, сочность клавиатуры: её диоды светят бледнее ламп (только режим screen)
     smoothing: 300,        // мс, плавность перехода (только режим screen)
     screenInches: 27,      // диагональ монитора, задаёт масштаб сцены
+    dominant: false,       // самый заметный цвет вместо среднего (только режим screen)
     mono: false,           // один средний цвет экрана на всё, а не по месту на сцене (только режим screen)
     keepAwake: false,      // не давать беспроводным мыши и клавиатуре ASUS уснуть, пока их подсветка включена
     pcLights: false,       // синхронизировать подсветку ПК (устройства ASUS); иначе ими управляет Armoury Crate
@@ -38,6 +39,7 @@ export function cleanSettings(input) {
     if (typeof input?.power === 'boolean') out.power = input.power;
     if (typeof input?.pcLights === 'boolean') out.pcLights = input.pcLights;
     if (typeof input?.keepAwake === 'boolean') out.keepAwake = input.keepAwake;
+    if (typeof input?.dominant === 'boolean') out.dominant = input.dominant;
     if (typeof input?.mono === 'boolean') out.mono = input.mono;
     if (MODES.includes(input?.mode)) out.mode = input.mode;
     if (/^#[0-9a-f]{6}$/i.test(input?.color)) out.color = input.color;
@@ -58,12 +60,15 @@ export function screenToLight(rgb, settings, wasWhite) {
     return {white, h, s: Math.min(1, s * settings.saturation / 100), v: brightness};
 }
 
+// Почти серое показываем белым, как на лампах: иначе слабый оттенок асфальта превращался бы в голубой.
+const pcColor = light => light.white ? WHITE_RGB.map(c => c * light.v) : hsvToRgb(light);
+
 // Цвет экрана -> цвет клавиатуры: ярче и насыщеннее, но серое остаётся почти серым,
 // а общий потолок яркости и яркость на чёрном не меняются.
 export function screenToKeyboard(rgb, settings) {
     const boost = settings.keyboardBoost / 100;
     const light = screenToLight(rgb, {...settings, gain: settings.gain * boost}, false);
-    return hsvToRgb({...light, s: 1 - (1 - light.s) ** boost});
+    return pcColor({...light, s: 1 - (1 - light.s) ** boost});
 }
 
 export class Engine extends EventEmitter {
@@ -273,20 +278,30 @@ export class Engine extends EventEmitter {
             zone.weights ??= device.sector
                 ? sectorWeights(device.sector)
                 : lampWeights(device, screenSize(settings.screenInches, this.#aspect));
-            zone.current = smooth(zone.current, zoneColor(this.#grid, settings.mono ? null : zone.weights), dt, settings.smoothing);
+            zone.current = smooth(zone.current, this.#pick(zone, 0, settings.mono ? null : zone.weights), dt, settings.smoothing);
             const light = screenToLight(zone.current, settings, zone.white);
             zone.white = light.white;
             if (this.#identifying.has(device.id)) continue;
             if (isKeyboard(device.id)) this.asus.show(device.id, screenToKeyboard(zone.current, settings));
-            else if (this.#isPc(device.id)) this.asus.show(device.id, hsvToRgb(light));
+            else if (this.#isPc(device.id)) this.asus.show(device.id, pcColor(light));
             else this.strip.lamps.get(device.id).apply(light.white ? whiteState(light.v * WHITE_SCALE) : colourState(light));
         }
         this.emit('preview', this.#preview());
     }
 
+    // Цвет клеток экрана выбранным способом. index - номер зоны внутри устройства.
+    #pick(zone, index, weights) {
+        const average = zoneColor(this.#grid, weights);
+        if (!this.settings.dominant) return average;
+        zone.groups ??= [];
+        const {color, group} = dominantColor(this.#grid, weights, average, zone.groups[index] ?? null);
+        zone.groups[index] = group;
+        return color;
+    }
+
     #showKeyboard(id, zone, dt) {
         zone.colors = keyboardWeights.map((weights, i) =>
-            smooth(zone.colors?.[i], zoneColor(this.#grid, weights), dt, this.settings.smoothing));
+            smooth(zone.colors?.[i], this.#pick(zone, i, weights), dt, this.settings.smoothing));
         zone.current = [0, 1, 2].map(k => zone.colors.reduce((sum, color) => sum + color[k], 0) / zone.colors.length);
         if (this.#identifying.has(id)) return;
         this.asus.show(id, zone.colors.map(color => screenToKeyboard(color, this.settings)));

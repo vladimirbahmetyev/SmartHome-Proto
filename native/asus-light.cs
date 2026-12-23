@@ -60,14 +60,16 @@ class UsbLight : Light {
     }
 }
 
-// Клавиатура или мышь через беспроводной приёмник. Спящее или отключённое устройство просто пропускает цвета.
+// Клавиатура или мышь через беспроводной приёмник или кабель. Спящее или отключённое устройство просто пропускает цвета.
 abstract class HidLight : Light {
-    readonly string path;
+    const int Recheck = 3000;   // мс: могли подключить или вынуть кабель
+    readonly string[] paths;
     Hid hid;
+    int openedAt;
 
-    protected HidLight(string id, string path, int count) {
+    protected HidLight(string id, string[] paths, int count) {
         Id = id;
-        this.path = path;
+        this.paths = paths;
         Count = count;
     }
 
@@ -75,7 +77,11 @@ abstract class HidLight : Light {
 
     public override void Show(uint[] zones) {
         try {
-            if (hid == null) hid = Hid.Open(path);
+            if (hid != null && unchecked(Environment.TickCount - openedAt) > Recheck) {
+                openedAt = Environment.TickCount;
+                if (Hid.Find(paths) != hid.Path) { hid.Dispose(); hid = null; }
+            }
+            if (hid == null) { hid = Hid.Open(paths); openedAt = Environment.TickCount; }
             if (hid == null) return;
             foreach (var packet in Packets(zones)) if (!hid.Send(packet)) throw new IOException();
         } catch (Exception) {   // приёмник вынули: откроем заново при следующем цвете
@@ -87,7 +93,7 @@ abstract class HidLight : Light {
 
 // ROG Strix Scope II 96 Wireless. Номер светодиода: столбец * 8 + ряд.
 class KeyboardLight : HidLight {
-    public const string Receiver = "vid_0b05&pid_1ace&mi_02&col02";
+    public static readonly string[] Paths = {"vid_0b05&pid_1ace&mi_02&col02"};
     const int Columns = 19, PerPacket = 14;
     static readonly byte[] leds = {
         0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 136,
@@ -98,7 +104,7 @@ class KeyboardLight : HidLight {
         5, 13, 21, 45, 53, 61, 85, 93, 101, 109, 117, 125, 133, 141,
     };
 
-    public KeyboardLight() : base("asus-keyboard", Receiver, leds.Length) { }
+    public KeyboardLight() : base("asus-keyboard", Paths, leds.Length) { }
 
     protected override IEnumerable<byte[]> Packets(uint[] zones) {
         for (int start = 0; start < leds.Length; start += PerPacket) {
@@ -119,10 +125,10 @@ class KeyboardLight : HidLight {
 
 // ROG Chakram X: 7 светодиодов подсветки снизу, логотип и колесо.
 class MouseLight : HidLight {
-    public const string Receiver = "vid_0b05&pid_1a1a&mi_00";
+    public static readonly string[] Paths = {"vid_0b05&pid_1a18&mi_00", "vid_0b05&pid_1a1a&mi_00"};   // кабель важнее приёмника
     const int Leds = 9, PerPacket = 5;
 
-    public MouseLight() : base("asus-mouse", Receiver, Leds) { }
+    public MouseLight() : base("asus-mouse", Paths, Leds) { }
 
     protected override IEnumerable<byte[]> Packets(uint[] zones) {
         for (int start = 0; start < Leds; start += PerPacket) {
@@ -164,15 +170,15 @@ class SdkLight : Light {
 class SleepTimer {
     public const int Never = 0xFF;
     public readonly string Id;
-    readonly string path;
+    readonly string[] paths;
     readonly byte query, report;
     readonly int battery, timer, alert;
     readonly Func<byte, byte, byte[]> command;
 
     // query - вторая половина запроса 0x12; battery, timer, alert - места в ответе.
-    public SleepTimer(string id, string path, byte report, byte query, int battery, int timer, int alert, Func<byte, byte, byte[]> command) {
+    public SleepTimer(string id, string[] paths, byte report, byte query, int battery, int timer, int alert, Func<byte, byte, byte[]> command) {
         Id = id;
-        this.path = path;
+        this.paths = paths;
         this.report = report;
         this.query = query;
         this.battery = battery;
@@ -183,7 +189,7 @@ class SleepTimer {
 
     // Делает таймер равным value(текущий). Возвращает прежний и новый; null - устройство спит, выключено или не подключено.
     public int[] Change(Func<int, int> value) {
-        using (var hid = Hid.Open(path)) {
+        using (var hid = Hid.Open(paths)) {
             if (hid == null) return null;
             var before = Read(hid);
             if (before == null) return null;
@@ -212,27 +218,33 @@ class SleepTimer {
 
 // HID-канал с ответами: первый байт пакета - номер отчёта.
 class Hid : IDisposable {
+    public readonly string Path;
     readonly FileStream io;
     readonly int inLength, outLength;
 
-    Hid(FileStream io, int inLength, int outLength) {
+    Hid(string path, FileStream io, int inLength, int outLength) {
+        Path = path;
         this.io = io;
         this.inLength = inLength;
         this.outLength = outLength;
     }
 
-    public static bool Exists(string part) {
-        return AuraUsb.Paths().Exists(path => path.IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0);
-    }
-
-    public static Hid Open(string part) {
-        foreach (var path in AuraUsb.Paths()) {
-            if (path.IndexOf(part, StringComparison.OrdinalIgnoreCase) < 0) continue;
-            int input, output;
-            var stream = AuraUsb.Open(path, out input, out output);
-            if (stream != null) return new Hid(stream, input, output);
+    // Первое подключённое устройство из списка; null - ни одного.
+    public static string Find(string[] parts) {
+        var all = AuraUsb.Paths();
+        foreach (var part in parts) {
+            var found = all.Find(path => path.IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0);
+            if (found != null) return found;
         }
         return null;
+    }
+
+    public static Hid Open(string[] parts) {
+        var path = Find(parts);
+        if (path == null) return null;
+        int input, output;
+        var stream = AuraUsb.Open(path, out input, out output);
+        return stream == null ? null : new Hid(path, stream, input, output);
     }
 
     public bool Send(byte[] packet) {
@@ -334,8 +346,8 @@ static class Program {
 
     static List<Light> FindHid() {
         var lights = new List<Light>();
-        if (Hid.Exists(KeyboardLight.Receiver)) lights.Add(new KeyboardLight());
-        if (Hid.Exists(MouseLight.Receiver)) lights.Add(new MouseLight());
+        if (Hid.Find(KeyboardLight.Paths) != null) lights.Add(new KeyboardLight());
+        if (Hid.Find(MouseLight.Paths) != null) lights.Add(new MouseLight());
         return lights;
     }
 
@@ -378,8 +390,8 @@ static class Program {
 
     const int AwakeCheck = 15000;   // мс: чаще самого короткого таймера сна
     static readonly SleepTimer[] sleepers = {
-        new SleepTimer("asus-keyboard", KeyboardLight.Receiver, 2, 0x01, 6, 7, 10, (value, alert) => new byte[] {0x51, 0x38, 0, 0, value}),
-        new SleepTimer("asus-mouse", MouseLight.Receiver, 0, 0x07, 5, 6, 7, (value, alert) => new byte[] {0x51, 0x37, 0, 0, value, 0, alert}),
+        new SleepTimer("asus-keyboard", KeyboardLight.Paths, 2, 0x01, 6, 7, 10, (value, alert) => new byte[] {0x51, 0x38, 0, 0, value}),
+        new SleepTimer("asus-mouse", MouseLight.Paths, 0, 0x07, 5, 6, 7, (value, alert) => new byte[] {0x51, 0x37, 0, 0, value, 0, alert}),
     };
 
     static int[] Change(SleepTimer device, Func<int, int> value) {

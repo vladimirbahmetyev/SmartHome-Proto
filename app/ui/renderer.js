@@ -374,6 +374,7 @@ function render(next) {
     $('autostart').checked = state.autostart;
     $('color').value = settings.color;
     all('input[name=mode]').forEach(input => { input.checked = input.value === settings.mode; });
+    all('input[name=dominant]').forEach(input => { input.checked = !!input.value === settings.dominant; });
     all('input[name=mono]').forEach(input => { input.checked = !!input.value === settings.mono; });
     all('[data-mode]').forEach(el => { el.hidden = el.dataset.mode !== settings.mode; });
     for (const preset of $('presets').children) {
@@ -415,6 +416,7 @@ for (const [sector, [name, col, row]] of Object.entries(SECTORS)) {
 $('arrange').onclick = () => setArranging(!arranging);
 $('add').onclick = () => edit(null);
 all('input[name=mode]').forEach(input => { input.onchange = () => lights.update({mode: input.value}); });
+all('input[name=dominant]').forEach(input => { input.onchange = () => lights.update({dominant: !!input.value}); });
 all('input[name=mono]').forEach(input => { input.onchange = () => lights.update({mono: !!input.value}); });
 all('input[name=tab]').forEach(input => { input.onchange = () => showTab(input.value); });
 sliders.forEach(input => {

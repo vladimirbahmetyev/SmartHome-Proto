@@ -232,7 +232,7 @@ function showWindow() {
     if (!window) {
         window = new BrowserWindow({
             width: 920,
-            height: 750,
+            height: 814,
             useContentSize: true,
             resizable: false,
             maximizable: false,

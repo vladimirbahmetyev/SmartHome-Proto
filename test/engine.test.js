@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import {KEYBOARD_ZONES, SECTORS, averageColor, frameGrid, keyboardWeights, lampWeights, rgbToHsv, screenSize, sectorWeights, smooth, zoneColor} from '../displayAdapter/color.js';
+import {KEYBOARD_ZONES, SECTORS, averageColor, dominantColor, frameGrid, keyboardWeights, lampWeights, rgbToHsv, screenSize, sectorWeights, smooth, zoneColor} from '../displayAdapter/color.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -336,7 +336,7 @@ test('сочность клавиатуры: цвет ярче и насыщен
     const plain = at([90, 60, 50], 100), rich = at([90, 60, 50], 200);
     assert.ok(rich.s > plain.s * 1.3 && rich.v > plain.v * 1.3, JSON.stringify([plain, rich]));
     assert.ok(Math.abs(rich.h - plain.h) < 1);
-    assert.equal(at([128, 128, 128], 300).s, 0);
+    assert.ok(at([120, 126, 131], 300).s < 0.11);   // асфальт остаётся белым, а не голубым
     assert.ok(at([255, 40, 40], 300).v <= 0.6 + 1e-9);
     assert.ok(Math.abs(at([0, 0, 0], 300).v - 0.05) < 1e-9);
 });
@@ -368,4 +368,28 @@ test('мышь и клавиатура не спят, только пока по
     assert.equal(runs[1].saved, 'asus-mouse=3');
     engine.stop();
     assert.ok(runs[1].child.stdin.writableEnded);
+});
+
+test('преобладающий цвет: не смешивает, серое остаётся серым, яркость как у среднего', () => {
+    const pick = (pixel, previous = null) => {
+        const grid = frameGrid(frame(480, 270, pixel));
+        const average = zoneColor(grid);
+        const {color, group} = dominantColor(grid, null, average, previous);
+        return {...rgbToHsv(color), group, average: rgbToHsv(average)};
+    };
+    const mix = pick(x => x < 260 ? [220, 20, 20] : [20, 20, 220]);
+    assert.ok(mix.h < 5 || mix.h > 355, JSON.stringify(mix));   // красный, а не фиолетовый
+    assert.ok(mix.s > 0.85 && Math.abs(mix.v - mix.average.v) < 0.01);
+
+    const asphalt = pick((x, y) => (x + y) % 5 ? [88, 94, 102] : [70, 82, 98]);
+    assert.equal(asphalt.s, 0);
+    assert.ok(pick(x => x < 400 ? [90, 96, 104] : [40, 70, 110]).s === 0);   // немного синих теней
+    assert.ok(pick(x => x < 330 ? [90, 96, 104] : [230, 30, 20]).s > 0.8);   // крупная красная машина заметнее
+    assert.deepEqual(pick(() => [0, 0, 0]).v, 0);
+
+    // Почти равные цвета: остаёмся на прежнем, цвет не мигает.
+    const red = pick(x => x < 250 ? [220, 20, 20] : [20, 20, 220]).group;
+    const kept = pick(x => x < 230 ? [220, 20, 20] : [20, 20, 220], red);
+    assert.equal(kept.group, red);
+    assert.notEqual(pick(x => x < 120 ? [220, 20, 20] : [20, 20, 220], red).group, red);
 });

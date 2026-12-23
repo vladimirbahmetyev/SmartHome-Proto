@@ -52,6 +52,10 @@
                 <label><input type="radio" name="mono" value=""><span>По расположению</span></label>
                 <label><input type="radio" name="mono" value="1"><span>Один цвет на всё</span></label>
             </div>
+            <div class="segments" role="radiogroup" aria-label="Какой цвет экрана брать">
+                <label><input type="radio" name="dominant" value=""><span>Средний</span></label>
+                <label><input type="radio" name="dominant" value="1"><span>Преобладающий</span></label>
+            </div>
             <label class="slider">Усиление света <output></output>
                 <input type="range" id="gain" min="100" max="500" step="10" data-unit="%"></label>
             <label class="slider">Яркость на чёрном экране <output></output>
