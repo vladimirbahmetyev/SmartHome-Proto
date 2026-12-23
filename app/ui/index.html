@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'">
+    <title>Подсветка</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="scene" aria-label="Сцена: монитор и лампы, вид спереди">
+    <div class="ring half"><span>50 см</span></div>
+    <div class="ring full"><span>1 м</span></div>
+    <canvas id="monitor" width="16" height="9"></canvas>
+    <p id="hint">Перетащи лампы так, как они стоят вокруг монитора</p>
+</div>
+
+<aside>
+    <header>
+        <div>
+            <h1>Подсветка</h1>
+            <p id="status" role="status"></p>
+        </div>
+        <label class="switch big"><input type="checkbox" id="power" aria-label="Подсветка включена"><span></span></label>
+    </header>
+
+    <div class="segments" role="radiogroup" aria-label="Раздел">
+        <label><input type="radio" name="tab" value="light" checked><span>Свет</span></label>
+        <label><input type="radio" name="tab" value="devices"><span>Устройства</span></label>
+    </div>
+
+    <main id="light">
+        <div class="segments" role="radiogroup" aria-label="Режим">
+            <label><input type="radio" name="mode" value="screen"><span>Монитор</span></label>
+            <label><input type="radio" name="mode" value="color"><span>Цвет</span></label>
+            <label><input type="radio" name="mode" value="white"><span>Белый</span></label>
+        </div>
+        <section data-mode="color" class="colors">
+            <div id="presets"></div>
+            <label class="swatch custom" title="Свой цвет"><input type="color" id="color" aria-label="Свой цвет"></label>
+        </section>
+        <label class="slider">Яркость <output></output>
+            <input type="range" id="brightness" min="1" max="100" data-unit="%"></label>
+        <section data-mode="screen">
+            <label class="slider">Яркость на чёрном экране <output></output>
+                <input type="range" id="minBrightness" min="1" max="50" data-unit="%"></label>
+            <label class="slider">Насыщенность <output></output>
+                <input type="range" id="saturation" min="50" max="200" step="5" data-unit="%"></label>
+            <label class="slider">Плавность <output></output>
+                <input type="range" id="smoothing" min="0" max="2000" step="50" data-unit=" мс"></label>
+        </section>
+    </main>
+
+    <main id="devices" hidden>
+        <ul id="list"></ul>
+        <p id="empty">Ламп пока нет. Добавь первую: понадобятся её ID и ключ.</p>
+        <button type="button" id="add" class="primary">Добавить лампу</button>
+        <label class="slider">Диагональ монитора <output></output>
+            <input type="range" id="screenInches" min="13" max="65" data-unit="″"></label>
+    </main>
+
+    <footer>
+        <label for="autostart">Запускать вместе с Windows</label>
+        <label class="switch"><input type="checkbox" id="autostart"><span></span></label>
+    </footer>
+</aside>
+
+<dialog id="editor" aria-labelledby="editorTitle">
+    <form method="dialog" novalidate>
+        <h2 id="editorTitle"></h2>
+        <div id="finder">
+            <div class="row">
+                <button type="button" id="scan">Найти в сети</button>
+                <label class="button">Из файла<input type="file" id="file" accept=".json"></label>
+            </div>
+            <p id="finderNote" class="note" role="status"></p>
+            <ul id="found"></ul>
+        </div>
+        <label>Название <input id="fName" maxlength="40" placeholder="Например, слева от монитора"></label>
+        <label>ID устройства <input id="fId" spellcheck="false" autocomplete="off"></label>
+        <label>Ключ (local key) <input id="fKey" type="password" spellcheck="false" autocomplete="off"></label>
+        <div class="row">
+            <label>IP-адрес <input id="fIp" spellcheck="false" autocomplete="off" placeholder="найдётся сам"></label>
+            <label class="narrow">Протокол
+                <select id="fVersion"><option>3.1</option><option selected>3.3</option><option>3.4</option><option>3.5</option></select></label>
+        </div>
+        <p id="formError" role="alert"></p>
+        <div class="row end">
+            <button type="button" id="force" hidden>Всё равно сохранить</button>
+            <button type="button" id="cancel">Отмена</button>
+            <button type="submit" id="save" class="primary"></button>
+        </div>
+    </form>
+</dialog>
+<script type="module" src="renderer.js"></script>
+</body>
+</html>
