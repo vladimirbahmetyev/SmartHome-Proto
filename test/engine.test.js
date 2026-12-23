@@ -60,6 +60,13 @@ test('яркость следует за экраном и не выходит �
     assert.ok(v([0, 0, 0]) >= 0.05 && v([80, 0, 0]) < v([160, 0, 0]) && v([255, 0, 0]) <= 1);
 });
 
+test('усиление делает сцену ярче, но не выходит за потолок', () => {
+    const v = (rgb, patch) => screenToLight(rgb, {...DEFAULTS, ...patch}, false).v;
+    assert.ok(v([52, 43, 30]) > v([52, 43, 30], {gain: 100}) * 1.4);
+    assert.ok(v([255, 0, 0], {gain: 500, brightness: 60}) <= 0.6);
+    assert.ok(v([10, 0, 0]) < 0.25);
+});
+
 test('мусор в настройках отбрасывается', () => {
     assert.deepEqual(cleanSettings({mode: 'x', color: 'red', brightness: 500, power: 'да', extra: 1}), {brightness: 100});
     assert.deepEqual(cleanSettings(null), {});

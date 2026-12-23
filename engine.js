@@ -8,20 +8,21 @@ export const DEFAULTS = {
     mode: 'screen',        // screen - цвет с монитора, color - один цвет, white - белый свет
     color: '#ff7a3c',
     brightness: 100,       // %, общий потолок яркости
+    gain: 230,             // %, усиление яркости картинки (только режим screen)
     minBrightness: 5,      // %, на чёрном экране (только режим screen)
     saturation: 130,       // %, усиление насыщенности (только режим screen)
     smoothing: 300,        // мс, плавность перехода (только режим screen)
     screenInches: 27,      // диагональ монитора, задаёт масштаб сцены
 };
 
-const LIMITS = {brightness: [1, 100], minBrightness: [1, 50], saturation: [50, 200], smoothing: [0, 2000], screenInches: [10, 100]};
+const LIMITS = {brightness: [1, 100], gain: [100, 500], minBrightness: [1, 50], saturation: [50, 200], smoothing: [0, 2000], screenInches: [10, 100]};
 const MODES = ['screen', 'color', 'white'];
 
 const TICK = 100;                // мс, как часто обновляем лампы
 const TO_WHITE = 0.10;           // ниже этой насыщенности - белый канал
 const TO_COLOUR = 0.18;          // выше этой - обратно в цвет; зазор убирает мигание
 const WHITE_SCALE = 0.5;         // белый канал заметно ярче цветного
-const BRIGHTNESS_CURVE = 0.5;    // меньше 1: делает лампы ярче в тёмных сценах, белый не меняет
+const BRIGHTNESS_CURVE = 0.7;    // приподнимает средние тона: средняя яркость кадра редко высокая
 
 // Оставляет только известные поля с допустимыми значениями.
 export function cleanSettings(input) {
@@ -40,7 +41,8 @@ export function screenToLight(rgb, settings, wasWhite) {
     const {h, s, v} = rgbToHsv(rgb);
     const top = settings.brightness / 100;
     const bottom = Math.min(settings.minBrightness / 100, top);
-    const brightness = bottom + (top - bottom) * v ** BRIGHTNESS_CURVE;
+    const boosted = Math.min(1, v * settings.gain / 100);
+    const brightness = bottom + (top - bottom) * boosted ** BRIGHTNESS_CURVE;
     const white = v < 0.03 || s < (wasWhite ? TO_COLOUR : TO_WHITE);   // у почти чёрного оттенок случайный
     return {white, h, s: Math.min(1, s * settings.saturation / 100), v: brightness};
 }
