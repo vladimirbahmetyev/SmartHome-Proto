@@ -46,6 +46,7 @@ export class RemoteServer extends EventEmitter {
         this.port = port;
         this.token = null;
         this.error = null;
+        this.outside = null;   // адрес роутера, если пускаем и из вышестоящей сети
     }
 
     get running() { return !!this.#server?.listening; }
@@ -79,8 +80,17 @@ export class RemoteServer extends EventEmitter {
     }
 
     async link() {
-        const address = await lanAddress();
+        const address = this.outside ?? await lanAddress();
         return address && this.running ? `http://${address}:${this.address().port}/?k=${this.token}` : null;
+    }
+
+    // Доходит ли до нас запрос через роутер. false бывает и когда роутер просто не заворачивает свои же запросы.
+    async reachable() {
+        try {
+            return (await fetch(`http://${this.outside}:${this.address().port}/ping`, {signal: AbortSignal.timeout(3000)})).status === 204;
+        } catch {
+            return false;
+        }
     }
 
     sendState() { this.#broadcast('state', this.getState()); }
@@ -110,7 +120,7 @@ export class RemoteServer extends EventEmitter {
             response.writeHead(status, {...HEADERS, 'Content-Type': type, ...extra});
             response.end(body);
         };
-        if (!isPrivate(plainAddress(request.socket.remoteAddress)) || !hasIpHost(request)) return send(403);
+        if (!isPrivate(plainAddress(request.socket.remoteAddress)) || !hasIpHost(request, this.outside)) return send(403);
 
         const url = new URL(request.url, 'http://local');
         if (request.method === 'GET' && url.pathname === '/ping') return send(204);   // так телефон узнаёт, что компьютер снова включён

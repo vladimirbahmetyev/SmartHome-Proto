@@ -9,7 +9,8 @@ import {createRequire} from 'node:module';
 import {parseBroadcast} from '../ledStripAdapter/discovery.js';
 import {cleanDevice, colourState, readSecrets, whiteState} from '../ledStripAdapter/index.js';
 import {RemoteServer, createToken} from '../remote/index.js';
-import {isPrivate} from '../remote/net.js';
+import {cleanOutside, hasIpHost, isPrivate} from '../remote/net.js';
+import {parseRouter} from '../remote/router.js';
 import {PassThrough} from 'node:stream';
 import {AsusLights} from '../asusAdapter/index.js';
 import {SleepGuard} from '../asusAdapter/sleep.js';
@@ -394,4 +395,19 @@ test('преобладающий цвет: не смешивает, серое �
     const kept = pick(x => x < 230 ? [220, 20, 20] : [20, 20, 220], red);
     assert.equal(kept.group, red);
     assert.notEqual(pick(x => x < 120 ? [220, 20, 20] : [20, 20, 220], red).group, red);
+});
+
+test('доступ через роутер: свой адрес роутера пускаем, чужие имена и адреса нет', () => {
+    assert.equal(cleanOutside(' 192.168.1.50 '), '192.168.1.50');
+    for (const bad of ['', '127.0.0.1', '8.8.8.8', 'evil.com', null]) assert.equal(cleanOutside(bad), null);
+    const from = host => ({headers: {host}});
+    assert.equal(hasIpHost(from('192.168.1.50:8787'), '192.168.1.50'), true);
+    assert.equal(hasIpHost(from('192.168.1.50:8787')), false);
+    assert.equal(hasIpHost(from('evil.com'), '192.168.1.50'), false);
+
+    const xml = (type, url) => `<service><serviceType>${type}</serviceType><controlURL>${url}</controlURL></service>`;
+    const wan = 'urn:schemas-upnp-org:service:WANIPConnection:1';
+    const at = 'http://192.168.0.1:1900/root.xml';
+    assert.deepEqual(parseRouter(xml('urn:other', '/a') + xml(wan, '/ctl'), at), {type: wan, url: 'http://192.168.0.1:1900/ctl'});
+    assert.equal(parseRouter(xml(wan, 'http://8.8.8.8/ctl'), at), null);
 });

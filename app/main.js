@@ -8,8 +8,9 @@ import {SleepGuard} from '../asusAdapter/sleep.js';
 import {Engine} from '../engine.js';
 import {LedStrip} from '../ledStripAdapter/index.js';
 import {probe, scan} from '../ledStripAdapter/discovery.js';
-import {RemoteServer, createToken} from '../remote/index.js';
-import {networkName} from '../remote/net.js';
+import {REMOTE_PORT, RemoteServer, createToken} from '../remote/index.js';
+import {cleanOutside, networkName} from '../remote/net.js';
+import {RouterPort} from '../remote/router.js';
 import {cleanDevice, projectSecrets, readSecrets} from '../ledStripAdapter/index.js';
 
 const here = import.meta.dirname;
@@ -29,7 +30,8 @@ const loginItem = {
 
 let remote;
 let network = null;   // имя сети, в которой компьютер: телефон должен быть в той же
-let remoteSettings = {enabled: false, token: null};
+let remoteSettings = {enabled: false, token: null, outside: null};
+const routerPort = new RouterPort();
 let engine, tray, window, saveTimer, trayKey;
 let quitting = false;
 let moved = false;
@@ -194,7 +196,7 @@ function startRemote() {
         // Телефону не нужны IP ламп: меньше данных уходит в сеть.
         getState: () => {
             const state = fullState();
-            return {...state, network, devices: state.devices.map(({ip, ...device}) => device)};
+            return {...state, network: remote.outside ? null : network, devices: state.devices.map(({ip, ...device}) => device)};
         },
         actions: {
             update,
@@ -208,21 +210,32 @@ function startRemote() {
     });
     try {
         const saved = JSON.parse(fs.readFileSync(remoteFile, 'utf8'));
-        if (typeof saved.token === 'string' && saved.token.length >= 32) remoteSettings = {enabled: saved.enabled === true, token: saved.token};
+        if (typeof saved.token === 'string' && saved.token.length >= 32) remoteSettings = {enabled: saved.enabled === true, token: saved.token, outside: cleanOutside(saved.outside)};
     } catch {
         // ещё не включали
     }
     if (!remoteSettings.enabled) return;
+    remote.outside = remoteSettings.outside;
     remote.start(remoteSettings.token);
+    if (remoteSettings.outside) routerPort.open(REMOTE_PORT);
     findNetwork();
 }
 
-async function changeRemote({enabled, reset} = {}) {
+async function changeRemote({enabled, reset, outside} = {}) {
     if (typeof enabled === 'boolean') remoteSettings.enabled = enabled;
+    let outsideError = null;
+    if (typeof outside === 'string') {
+        const address = cleanOutside(outside);
+        if (outside.trim() && !address) outsideError = 'Нужен адрес вида 192.168.1.50, не адрес самого компьютера';
+        else remoteSettings.outside = address;
+    }
     if (reset || !remoteSettings.token) remoteSettings.token = createToken();
-    if (typeof enabled === 'boolean' || reset) {
+    if (typeof enabled === 'boolean' || reset || (typeof outside === 'string' && !outsideError)) {
         writeJson(remoteFile, remoteSettings);
         remote.stop();
+        remote.outside = remoteSettings.outside;
+        if (remoteSettings.enabled && remoteSettings.outside) await routerPort.open(REMOTE_PORT);
+        else await routerPort.close();
         if (remoteSettings.enabled) {
             const ready = new Promise(resolve => remote.once('change', resolve));
             remote.start(remoteSettings.token);
@@ -235,6 +248,8 @@ async function changeRemote({enabled, reset} = {}) {
     const modules = link && QRCode.create(link, {errorCorrectionLevel: 'M'}).modules;
     return {
         enabled: remoteSettings.enabled, error: remote.error, link, network,
+        outside: remoteSettings.outside, outsideError: outsideError ?? routerPort.error,
+        outsideWorks: !!link && !!remote.outside && await remote.reachable(),
         code: modules && {size: modules.size, data: [...modules.data]},
     };
 }
@@ -351,6 +366,7 @@ if (!app.requestSingleInstanceLock()) {
         if (!engine) return;
         saveSettings();
         remote.stop();
+        routerPort.close();   // не успеет - порт закроется сам в течение часа
         engine.stop();
     });
     app.whenReady().then(start).catch(error => {

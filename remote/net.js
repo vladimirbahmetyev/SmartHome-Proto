@@ -14,6 +14,12 @@ export function isPrivate(address) {
     return a === 10 || a === 127 || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168);
 }
 
+// Адрес своего роутера в вышестоящей сети: домашний, но не наш собственный.
+export function cleanOutside(address) {
+    const text = typeof address === 'string' ? address.trim() : '';
+    return isPrivate(text) && !text.startsWith('127.') && !localAddresses().includes(text) ? text : null;
+}
+
 // Адрес компьютера в домашней сети. connect у UDP ничего не отправляет,
 // но показывает, через какой сетевой интерфейс идёт выход наружу.
 export async function lanAddress() {
@@ -45,9 +51,10 @@ export async function networkName() {
 }
 
 // Защита от чужих сайтов: они могут обратиться к нам только под именем домена, а не по IP.
-export function hasIpHost(request) {
+// outside - адрес роутера, через который к нам приходят из вышестоящей сети.
+export function hasIpHost(request, outside = null) {
     const host = (request.headers.host ?? '').replace(/:\d+$/, '');
-    return localAddresses().includes(host);
+    return localAddresses().includes(host) || (!!outside && host === outside);
 }
 
 export async function readJson(request, limit = 64 * 1024) {

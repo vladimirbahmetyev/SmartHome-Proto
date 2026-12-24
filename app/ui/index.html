@@ -124,6 +124,15 @@
             <canvas id="qr" role="img" aria-label="QR-код для входа с телефона"></canvas>
             <p id="remoteLink" class="note"></p>
         </div>
+        <details id="outside">
+            <summary>Телефон подключён к другому роутеру</summary>
+            <p class="note">Если твой роутер подключён к основному, а телефон сидит на основном, впиши адрес своего роутера в основной сети. Он есть в настройках роутера, раздел «Интернет», поле «IP-адрес».</p>
+            <div class="row">
+                <input id="outsideIp" spellcheck="false" autocomplete="off" placeholder="192.168.1.50" aria-label="Адрес роутера в основной сети">
+                <button type="button" id="outsideSave">Сохранить</button>
+            </div>
+            <p id="outsideNote" class="note" role="status"></p>
+        </details>
         <div class="row end">
             <button type="button" id="remoteReset" title="Старый код перестанет работать на всех телефонах">Сменить код</button>
             <button type="button" id="remoteClose" class="primary">Готово</button>

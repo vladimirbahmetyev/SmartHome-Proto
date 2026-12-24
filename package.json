@@ -1,6 +1,6 @@
 {
   "name": "smart-home",
-  "version": "1.13.0",
+  "version": "1.14.0",
   "description": "Project for custom smart home",
   "main": "app/main.js",
   "type": "module",
