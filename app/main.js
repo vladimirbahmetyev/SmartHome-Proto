@@ -9,6 +9,7 @@ import {Engine} from '../engine.js';
 import {LedStrip} from '../ledStripAdapter/index.js';
 import {probe, scan} from '../ledStripAdapter/discovery.js';
 import {RemoteServer, createToken} from '../remote/index.js';
+import {networkName} from '../remote/net.js';
 import {cleanDevice, projectSecrets, readSecrets} from '../ledStripAdapter/index.js';
 
 const here = import.meta.dirname;
@@ -27,6 +28,7 @@ const loginItem = {
 };
 
 let remote;
+let network = null;   // имя сети, в которой компьютер: телефон должен быть в той же
 let remoteSettings = {enabled: false, token: null};
 let engine, tray, window, saveTimer, trayKey;
 let quitting = false;
@@ -182,12 +184,17 @@ function updatePcDevice(id, change) {
 }
 
 // ---------- Управление с телефона ----------
+async function findNetwork() {
+    network = await networkName() ?? network;
+    remote.sendState();
+}
+
 function startRemote() {
     remote = new RemoteServer({
         // Телефону не нужны IP ламп: меньше данных уходит в сеть.
         getState: () => {
             const state = fullState();
-            return {...state, devices: state.devices.map(({ip, ...device}) => device)};
+            return {...state, network, devices: state.devices.map(({ip, ...device}) => device)};
         },
         actions: {
             update,
@@ -205,7 +212,9 @@ function startRemote() {
     } catch {
         // ещё не включали
     }
-    if (remoteSettings.enabled) remote.start(remoteSettings.token);
+    if (!remoteSettings.enabled) return;
+    remote.start(remoteSettings.token);
+    findNetwork();
 }
 
 async function changeRemote({enabled, reset} = {}) {
@@ -221,9 +230,11 @@ async function changeRemote({enabled, reset} = {}) {
         }
     }
     const link = await remote.link();
+    if (link && !network) await findNetwork();
+    else if (link) findNetwork();   // окно не ждёт, имя обновится к следующему разу
     const modules = link && QRCode.create(link, {errorCorrectionLevel: 'M'}).modules;
     return {
-        enabled: remoteSettings.enabled, error: remote.error, link,
+        enabled: remoteSettings.enabled, error: remote.error, link, network,
         code: modules && {size: modules.size, data: [...modules.data]},
     };
 }
@@ -296,7 +307,10 @@ function start() {
         moved = true;
         saveSoon();
     });
-    powerMonitor.on('resume', () => engine.asus.wake());
+    powerMonitor.on('resume', () => {
+        engine.asus.wake();
+        if (remoteSettings.enabled) findNetwork();
+    });
     tray = new Tray(nativeImage.createFromPath(asset('tray.png')));
     tray.on('click', showWindow);
 

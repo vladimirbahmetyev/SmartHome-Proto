@@ -1,3 +1,4 @@
+import {execFile} from 'node:child_process';
 import dgram from 'node:dgram';
 import {isIPv4} from 'node:net';
 import os from 'node:os';
@@ -29,6 +30,18 @@ export async function lanAddress() {
         socket.close();
     }
     return localAddresses().find(a => isPrivate(a) && !a.startsWith('127.')) ?? null;
+}
+
+// Имя домашней сети в Windows, например «Дом». null - не узнали.
+export async function networkName() {
+    const address = await lanAddress();
+    if (!isIPv4(address ?? '')) return null;
+    const script = '[Console]::OutputEncoding = [Text.Encoding]::UTF8; '
+        + `(Get-NetConnectionProfile -InterfaceIndex (Get-NetIPAddress -IPAddress ${address}).InterfaceIndex).Name`;
+    return new Promise(resolve => {
+        execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {windowsHide: true, timeout: 15000},
+            (error, text) => resolve(error ? null : text.trim().slice(0, 60) || null));
+    });
 }
 
 // Защита от чужих сайтов: они могут обратиться к нам только под именем домена, а не по IP.

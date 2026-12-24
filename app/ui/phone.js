@@ -12,14 +12,14 @@ function drawCode({size, data}) {
     data.forEach((dark, i) => { if (dark) context.fillRect(quiet + i % size, quiet + Math.floor(i / size), 1, 1); });
 }
 
-function show({enabled, link, code, error}) {
+function show({enabled, link, code, error, network}) {
     $('remoteOn').checked = enabled;
     $('remoteReady').hidden = !code;
     $('remoteReset').hidden = !code;
     $('remoteNote').textContent = !enabled
         ? 'Телефон должен быть в той же сети Wi-Fi. Пока выключено, из сети сюда не попасть.'
         : error ? `Не получилось включить: ${error}`
-            : code ? 'Наведи камеру телефона на код. Если Windows спросит про доступ к сети, разреши.'
+            : code ? `${network ? `Компьютер в сети «${network}», телефон должен быть в ней же. ` : ''}Наведи камеру телефона на код. Если Windows спросит про доступ к сети, разреши.`
                 : 'Не вижу домашней сети. Проверь подключение компьютера.';
     if (!code) return;
     drawCode(code);

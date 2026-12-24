@@ -9,6 +9,7 @@ import {hasIpHost, isPrivate, lanAddress, plainAddress, readJson} from './net.js
 export const REMOTE_PORT = 8787;
 const COOKIE = 'ambilight';
 const PREVIEW_INTERVAL = 200;   // мс, телефону хватает 5 обновлений в секунду
+const HEARTBEAT = 10000;        // мс: по тишине телефон понимает, что компьютер перезагрузился
 const YEAR = 365 * 24 * 3600;
 
 const ui = name => new URL(`../app/ui/${name}`, import.meta.url);
@@ -25,7 +26,9 @@ const HEADERS = {
 };
 const LOCKED = `<!DOCTYPE html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Подсветка</title><body style="font:18px/1.5 system-ui;padding:24px"><h1>Нужен QR-код</h1>
-<p>Открой «Подсветку» на компьютере, нажми «Управление с телефона» и отсканируй код.</p>`;
+<p>Открой «Подсветку» на компьютере, нажми «Управление с телефона» и отсканируй код.</p>
+<script>const key = new URLSearchParams(location.hash.slice(1)).get('k');
+if (key) location.replace('/?k=' + encodeURIComponent(key));</script>`;
 
 export const createToken = () => randomBytes(24).toString('base64url');
 
@@ -33,6 +36,7 @@ export class RemoteServer extends EventEmitter {
     #server = null;
     #clients = new Set();
     #lastPreview = 0;
+    #heartbeat = null;
 
     // actions: {имя: (...аргументы) => void} - всё, что разрешено с телефона.
     constructor({getState, actions, port = REMOTE_PORT}) {
@@ -63,9 +67,11 @@ export class RemoteServer extends EventEmitter {
             this.emit('change');
         });
         server.listen(this.port, '0.0.0.0', () => this.emit('change'));
+        this.#heartbeat = setInterval(() => this.#broadcast('beat', 0), HEARTBEAT);
     }
 
     stop() {
+        clearInterval(this.#heartbeat);
         this.#clients.clear();
         this.#server?.close();
         this.#server?.closeAllConnections();
@@ -107,11 +113,13 @@ export class RemoteServer extends EventEmitter {
         if (!isPrivate(plainAddress(request.socket.remoteAddress)) || !hasIpHost(request)) return send(403);
 
         const url = new URL(request.url, 'http://local');
+        if (request.method === 'GET' && url.pathname === '/ping') return send(204);   // так телефон узнаёт, что компьютер снова включён
         if (request.method === 'GET' && url.pathname === '/' && url.searchParams.has('k')) {
             if (!this.#valid(url.searchParams.get('k'))) return send(401, LOCKED, 'text/html; charset=utf-8');
-            // Ключ переезжает в cookie и пропадает из адресной строки.
+            // Ключ хранится в cookie и после # в адресе: эта часть в сеть не уходит, но остаётся в закладке
+            // и ярлыке на экране, где cookie может не быть.
             return send(303, '', undefined, {
-                Location: '/', 'Set-Cookie': `${COOKIE}=${this.token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${YEAR}`,
+                Location: `/#k=${this.token}`, 'Set-Cookie': `${COOKIE}=${this.token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${YEAR}`,
             });
         }
         const cookie = (request.headers.cookie ?? '').split(/;\s*/).find(c => c.startsWith(`${COOKIE}=`));

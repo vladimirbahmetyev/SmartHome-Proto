@@ -312,6 +312,8 @@ test('управление с телефона: без ключа нельзя, 
         assert.equal((await get('/', {Cookie})).status, 200);
         assert.deepEqual(await (await get('/api/state', {Cookie})).json(), {ok: true});
         assert.equal((await get('/../package.json', {Cookie})).status, 404);
+        assert.equal((await get('/ping')).status, 204);
+        assert.equal(login.headers.get('location'), `/#k=${token}`);   // ярлык на телефоне войдёт и без cookie
 
         const post = (body, type = 'application/json') => fetch(`${base}/api/call`, {
             method: 'POST', headers: {Cookie, 'Content-Type': type}, body: JSON.stringify(body),

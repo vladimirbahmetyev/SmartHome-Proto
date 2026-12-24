@@ -46,13 +46,51 @@ if (!window.lights) {
         onPreview: callback => listeners.preview.push(callback),
     };
 
+    const SILENCE = 25000;   // мс: сервер подаёт голос каждые 10 с
+    let heard = Date.now();
+    let checking = false;
+    const heardNow = () => { heard = Date.now(); };
+
+    // Свою сеть Wi-Fi браузер телефона не сообщает, поэтому показываем сеть компьютера и помним её для подсказки.
+    const status = document.getElementById('status');
+    const place = Object.assign(document.createElement('p'), {id: 'network'});
+    status.after(place);
+    function showNetwork(name) {
+        if (name) localStorage.setItem('network', name);
+        name ??= localStorage.getItem('network');
+        place.textContent = name ? `Компьютер в сети «${name}»` : '';
+        status.dataset.offline = `Нет связи. Проверь, что ${name ? `телефон в сети «${name}»` : 'телефон в домашней сети Wi-Fi'}, а компьютер включён`;
+    }
+    showNetwork(null);
+    listeners.state.push(({network}) => showNetwork(network));
+
     const events = new EventSource('/api/events');
     for (const name of ['state', 'preview']) {
-        events.addEventListener(name, event => listeners[name].forEach(callback => callback(JSON.parse(event.data))));
+        events.addEventListener(name, event => {
+            heardNow();
+            listeners[name].forEach(callback => callback(JSON.parse(event.data)));
+        });
     }
-    events.onopen = () => document.body.classList.remove('offline');
-    events.onerror = () => {
-        document.body.classList.add('offline');
-        if (events.readyState === EventSource.CLOSED) setTimeout(() => location.reload(), 3000);
+    events.addEventListener('beat', heardNow);
+    events.onopen = () => {
+        heardNow();
+        document.body.classList.remove('offline');
     };
+    events.onerror = () => document.body.classList.add('offline');
+
+    // Обновляем страницу, только когда компьютер снова отвечает: иначе телефон застрял бы на «нет соединения».
+    async function check() {
+        const lost = events.readyState === EventSource.CLOSED || Date.now() - heard > SILENCE;
+        if (!lost || checking || document.hidden) return;
+        checking = true;
+        document.body.classList.add('offline');
+        try {
+            await fetch('/ping', {cache: 'no-store', signal: AbortSignal.timeout(3000)});
+            location.reload();
+        } catch {
+            checking = false;   // ещё выключен, попробуем снова
+        }
+    }
+    setInterval(check, 3000);
+    document.addEventListener('visibilitychange', check);
 }
