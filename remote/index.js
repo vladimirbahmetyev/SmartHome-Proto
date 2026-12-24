@@ -20,12 +20,16 @@ const FILES = {
     '/devices.js': [ui('devices.js'), 'text/javascript; charset=utf-8'],
     '/remote.js': [ui('remote.js'), 'text/javascript; charset=utf-8'],
     '/icon.png': [ui('icon.png'), 'image/png'],
+    '/touch-icon.png': [ui('touch-icon.png'), 'image/png'],
+    '/manifest.json': [ui('manifest.json'), 'application/manifest+json; charset=utf-8'],
 };
+// Телефон скачивает значки без cookie; секретов в них нет.
+const PUBLIC = ['/icon.png', '/touch-icon.png', '/manifest.json'];
 const HEADERS = {
     'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
 };
 const LOCKED = `<!DOCTYPE html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>Подсветка</title><body style="font:18px/1.5 system-ui;padding:24px"><h1>Нужен QR-код</h1>
+<title>Подсветка</title><link rel="icon" href="/icon.png"><body style="font:18px/1.5 system-ui;padding:24px"><h1>Нужен QR-код</h1>
 <p>Открой «Подсветку» на компьютере, нажми «Управление с телефона» и отсканируй код.</p>
 <script>const key = new URLSearchParams(location.hash.slice(1)).get('k');
 if (key) location.replace('/?k=' + encodeURIComponent(key));</script>`;
@@ -132,6 +136,7 @@ export class RemoteServer extends EventEmitter {
                 Location: `/#k=${this.token}`, 'Set-Cookie': `${COOKIE}=${this.token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${YEAR}`,
             });
         }
+        if (request.method === 'GET' && PUBLIC.includes(url.pathname)) return send(200, await fs.readFile(FILES[url.pathname][0]), FILES[url.pathname][1]);
         const cookie = (request.headers.cookie ?? '').split(/;\s*/).find(c => c.startsWith(`${COOKIE}=`));
         if (!this.#valid(cookie?.slice(COOKIE.length + 1))) {
             return send(401, LOCKED, 'text/html; charset=utf-8');

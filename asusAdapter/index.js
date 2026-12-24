@@ -5,7 +5,7 @@ import {clampPosition} from '../ledStripAdapter/index.js';
 
 const RESTART_MIN = 5000;
 const RESTART_MAX = 120000;
-const HELPERS = ['usb', 'hid', 'sdk'];   // плата с разъёмами; беспроводные мышь и клавиатура; видеокарта и остальное
+const HELPERS = ['control', 'usb', 'hid', 'sdk'];   // управление подсветкой; плата с разъёмами; беспроводные мышь и клавиатура; видеокарта и остальное
 
 // Название и место на сцене для нового устройства, метры от центра экрана.
 const KNOWN = {

@@ -1,5 +1,6 @@
 // Помощник для подсветки ASUS. Живёт в отдельном процессе: модули ASUS иногда падают
-// и не должны ронять программу. Запуск: asus-light.exe usb | hid | sdk | awake
+// и не должны ронять программу. Запуск: asus-light.exe control | usb | hid | sdk | awake
+//   control - забирает подсветку у Armoury Crate, пока запущен: иначе её эффект мигал бы вперемешку с нашими цветами
 //   usb - материнская плата и её разъёмы, напрямую через USB-контроллер AURA
 //   hid - беспроводные клавиатура и мышь, напрямую через их приёмники: без долгого поиска в SDK
 //   sdk - видеокарта и всё, чего нет в hid, через ASUS Aura SDK
@@ -290,6 +291,42 @@ static class Com {
     }
 }
 
+// Сколько всего записей сделала служба подсветки ASUS. 0 - узнать нельзя.
+// Счётчики чужой службы без прав администратора отдаёт только общий список процессов.
+static class ServiceActivity {
+    const int ProcessList = 5, TooSmall = unchecked((int)0xC0000004);
+    const int NameLength = 56, NameText = 64, WriteCount = 216;   // места полей в записи о процессе, x64
+    [DllImport("ntdll.dll")] static extern int NtQuerySystemInformation(int kind, IntPtr buffer, int size, out int needed);
+
+    static int size = 1 << 20;
+
+    public static ulong Writes() {
+        for (int attempt = 0; attempt < 5; attempt++) {
+            var buffer = Marshal.AllocHGlobal(size);
+            try {
+                int needed, status = NtQuerySystemInformation(ProcessList, buffer, size, out needed);
+                if (status == TooSmall) { size = needed + (1 << 16); continue; }
+                return status == 0 ? Sum(buffer) : 0;
+            } finally {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+        return 0;
+    }
+
+    static ulong Sum(IntPtr entry) {
+        ulong total = 0;
+        for (;;) {
+            int length = Marshal.ReadInt16(entry, NameLength) / 2;
+            var text = Marshal.ReadIntPtr(entry, NameText);
+            if (length > 0 && text != IntPtr.Zero && Marshal.PtrToStringUni(text, length) == "LightingService.exe") total += (ulong)Marshal.ReadInt64(entry, WriteCount);
+            int next = Marshal.ReadInt32(entry);
+            if (next == 0) return total;
+            entry = IntPtr.Add(entry, next);
+        }
+    }
+}
+
 static class Program {
     const int UsbRefresh = 2000;   // мс: повторяем цвет, если Armoury Crate его перебила
     static readonly object gate = new object();
@@ -452,29 +489,48 @@ static class Program {
         }
     }
 
+    const int BusyWrites = 5;    // записей в секунду: столько служба ASUS делает, только когда крутит свой эффект
+    const int BusySeconds = 3;   // короткий всплеск бывает и в ответ на наш запрос
+
+    // Не ждёт поиска устройств, поэтому служба ASUS замолкает сразу.
+    static void HoldControl() {
+        var type = Type.GetTypeFromProgID("aura.sdk.1");
+        var sdk = type == null ? null : Activator.CreateInstance(type);
+        if (sdk != null) Com.Call(sdk, "SwitchMode");
+        Say("ready");
+        ulong last = 0;
+        int busy = 0;
+        while (!closing) {
+            wake.WaitOne(1000);
+            if (sdk == null || closing) continue;
+            // Управление могла вернуть себе Armoury Crate или прошлый помощник. Без повода не просим: каждый запрос - лишнее мигание.
+            ulong now = ServiceActivity.Writes();
+            busy = now > last + BusyWrites && last > 0 ? busy + 1 : 0;
+            last = now;
+            if (busy < BusySeconds) continue;
+            Com.Call(sdk, "SwitchMode");
+            busy = 0;
+        }
+        if (sdk != null) Com.Call(sdk, "ReleaseControl", 0u);   // бывает до двух минут
+    }
+
     static void Run(string mode, bool any) {
         object sdk = null;
         var lights = mode == "usb" ? FindUsb() : mode == "hid" ? FindHid() : FindSdk(out sdk, any);
         foreach (var light in lights) Say("device " + light.Id + " " + light.Count);
         Say("ready");
 
-        bool held = false;
         var shown = new Dictionary<string, string>();
-        try {
-            while (!closing) {
-                bool signalled = wake.WaitOne(sdk == null ? UsbRefresh : Timeout.Infinite);
-                foreach (var light in lights) {
-                    if (closing) break;
-                    string color, old;
-                    lock (gate) if (!wanted.TryGetValue(light.Id, out color)) continue;
-                    if (signalled && shown.TryGetValue(light.Id, out old) && old == color) continue;
-                    if (sdk != null && !held) { Com.Call(sdk, "SwitchMode"); held = true; }
-                    light.Show(Parse(color));
-                    shown[light.Id] = color;
-                }
+        while (!closing) {
+            bool signalled = wake.WaitOne(sdk == null ? UsbRefresh : Timeout.Infinite);
+            foreach (var light in lights) {
+                if (closing) break;
+                string color, old;
+                lock (gate) if (!wanted.TryGetValue(light.Id, out color)) continue;
+                if (signalled && shown.TryGetValue(light.Id, out old) && old == color) continue;
+                light.Show(Parse(color));
+                shown[light.Id] = color;
             }
-        } finally {
-            if (held) Com.Call(sdk, "ReleaseControl", 0u);   // бывает до двух минут
         }
     }
 
@@ -488,8 +544,17 @@ static class Program {
     static void Start(string[] args) {
         output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
         var mode = args.Length > 0 ? args[0] : "";
-        if (Array.IndexOf(new[] {"usb", "hid", "sdk", "awake"}, mode) < 0) return;
+        if (Array.IndexOf(new[] {"control", "usb", "hid", "sdk", "awake"}, mode) < 0) return;
         new Thread(Read) {IsBackground = true}.Start();
+        // Прошлый помощник может ещё минуту возвращать управление: перехватываем, не дожидаясь.
+        if (mode == "control") {
+            try {
+                HoldControl();
+            } catch (Exception e) {
+                Say("error " + e.Message.Replace('\n', ' ').Replace('\r', ' '));
+            }
+            return;
+        }
         // Прошлый помощник мог ещё не вернуть управление: ждём его.
         using (var single = new Mutex(false, "SmartHomeAmbilight-" + mode)) {
             try {
