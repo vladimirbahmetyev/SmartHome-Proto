@@ -1,20 +1,25 @@
 // Помощник для подсветки ASUS. Живёт в отдельном процессе: модули ASUS иногда падают
-// и не должны ронять программу. Запуск: asus-light.exe control | usb | hid | sdk | awake
+// и не должны ронять программу. Запуск: asus-light.exe control | usb | hid | sdk | ram | awake
 //   control - забирает подсветку у Armoury Crate, пока запущен: иначе её эффект мигал бы вперемешку с нашими цветами
 //   usb - материнская плата и её разъёмы, напрямую через USB-контроллер AURA
-//   hid - беспроводные клавиатура и мышь, напрямую через их приёмники: без долгого поиска в SDK
-//   sdk - видеокарта и всё, чего нет в hid, через ASUS Aura SDK
+//   hid - беспроводные клавиатура и мышь, напрямую через их приёмники: без долгого поиска в SDK; кольцо на помпе Cooler Master
+//   sdk - видеокарта через её модуль ASUS; так же мышь и клавиатура, если они не из hid
+//   ram - оперативная память: передаёт цвета помощнику с правами администратора (ram-worker), см. класс Memory
+//   ram-install | ram-remove - поставить или убрать этого помощника; код выхода 0 - готово, 2 - разрешения не дали
 //   awake [id=N,id=N] - не даёт беспроводным мыши и клавиатуре уснуть. N - прежний таймер сна, если он уже известен.
 //     Вывод: "@sleep <id> <N>" - таймер, который вернём; "@awake <id>" - сон отключён; "@restored <id>".
-// Ввод, по строке: "<id> <RRGGBB> [<RRGGBB> ...]"; несколько цветов - зоны слева направо. Конец ввода - вернуть управление и выйти.
-// Вывод: "@device <id> <число светодиодов>", "@ready", "@error <текст>",
+// Ввод, по строке: "<id> <RRGGBB> [<RRGGBB> ...]"; несколько цветов - зоны слева направо; "@XX" в конце - яркость, если устройство умеет её отдельно. Конец ввода - вернуть управление и выйти.
+// Вывод: "@device <id> <число светодиодов>", "@ready", "@error <текст>", "@setup <id>" - устройству нужен ram-install,
 // "@missing <id>" - служба ASUS устройство знает, а SDK не показал; тогда выходим, если не указан ключ any. Прочие строки пишут модули ASUS.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -25,6 +30,8 @@ abstract class Light {
     public string Id;
     public int Count;
     public abstract void Show(uint[] zones);
+    public int Level = 255;             // яркость, если устройство умеет её отдельно от цвета
+    public virtual void Close() { }     // вернуть то, что светило до нас
 
     // Цвет в точке at (0-1) с плавным переходом между зонами.
     protected static uint Blend(uint[] zones, double at) {
@@ -147,6 +154,98 @@ class MouseLight : HidLight {
     }
 }
 
+// Кольцо вокруг экрана помпы Cooler Master MasterLiquid 360 Ion. Через тот же канал управляют насосом,
+// поэтому трогаем только отчёт подсветки кольца и меняем в прочитанном лишь эффект, яркость и цвет. В память помпы не сохраняем.
+// На каждую команду помпа вспыхивает, даже из родной программы: лишние цвета отсеивает программа, без нужды не пишем.
+// Свой поток - чтобы помпа не задерживала клавиатуру и мышь.
+class PumpRing : Light {
+    public static readonly string[] Paths = {"vid_2516&pid_0208&mi_00"};
+    const byte Report = 9, Static = 3;
+    const int Effect = 1, Brightness = 5, Color = 8, Length = 29;   // места в отчёте
+    const int Recheck = 10000;   // мс: цвет могла сменить MasterCTRL
+    readonly AutoResetEvent changed = new AutoResetEvent(false);
+    readonly object gate = new object();
+    readonly Thread worker;
+    uint? color;   // яркость и цвет; null - светит настройка из MasterCTRL
+    volatile bool closing;
+    Hid hid;
+    byte[] before;
+
+    public PumpRing() {
+        Id = "asus-ring";
+        Count = 1;
+        worker = new Thread(Work) {IsBackground = true};
+        worker.Start();
+    }
+
+    public override void Show(uint[] zones) { Want(Blend(zones, 0.5) | (uint)Level << 24); }
+
+    void Want(uint? next) {
+        lock (gate) {
+            if (next == color) return;
+            color = next;
+        }
+        changed.Set();
+    }
+
+    void Work() {
+        while (!closing) Step(changed.WaitOne(Recheck));
+        Step(true);
+        Drop();
+    }
+
+    void Step(bool fresh) {
+        uint? want;
+        lock (gate) want = color;
+        if (want == null && before == null) return;
+        try {
+            if (hid == null) hid = Hid.Open(Paths);
+            if (hid == null) return;
+            if (want != null) { Update(want.Value, fresh); return; }
+            if (!Send(before)) throw new IOException();
+            before = null;
+        } catch (Exception) { Drop(); }   // помпа пропала: откроем заново
+    }
+
+    // Новый цвет шлём сразу, как MasterCTRL: одна команда, без чтения перед ней. Читаем только при редкой проверке.
+    void Update(uint rgb, bool fresh) {
+        byte[] now = null;
+        if (before == null || !fresh) {
+            now = hid.GetFeature(Report);
+            if (now == null || now[0] != Report) throw new IOException();
+            if (before == null) before = now;
+        }
+        var report = (byte[])before.Clone();
+        report[Effect] = Static;
+        report[Brightness] = (byte)(rgb >> 24);
+        report[Color] = (byte)rgb;
+        report[Color + 1] = (byte)(rgb >> 8);
+        report[Color + 2] = (byte)(rgb >> 16);
+        if (now != null && Same(now, report)) return;
+        if (!Send(report)) throw new IOException();
+    }
+
+    static bool Same(byte[] a, byte[] b) {
+        for (int i = 0; i < Length; i++) if (a[i] != b[i]) return false;
+        return true;
+    }
+
+    // Ровно 29 байт, как MasterCTRL.
+    bool Send(byte[] report) { return hid.SetFeature(report, Length); }
+
+    void Drop() {
+        if (hid != null) hid.Dispose();
+        hid = null;
+    }
+
+    public override void Close() {
+        Want(null);
+        closing = true;
+        changed.Set();
+        worker.Join(1000);
+    }
+}
+
 class SdkLight : Light {
     readonly object device;
     readonly int width;
@@ -164,6 +263,164 @@ class SdkLight : Light {
     public override void Show(uint[] zones) {
         for (int i = 0; i < Count; i++) Com.Set(leds[i], "Color", Blend(zones, (i % width + 0.5) / width));
         Com.Call(device, "Apply");
+    }
+}
+
+[ComImport, Guid("9fcf439b-f9ed-4f93-b775-13305be23e55"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+interface IAuraDevelopement {   // порядок методов - как в библиотеке ASUS
+    [return: MarshalAs(UnmanagedType.IDispatch)] object GetAllDevices();
+    [return: MarshalAs(UnmanagedType.IDispatch)] object EumerateHalInfo();
+    [return: MarshalAs(UnmanagedType.IDispatch)] object EumerateDevicesFromHal([In] ref Guid modules, uint count);
+    void AURARequireToken(uint token);
+}
+
+// Устройство через его собственный модуль ASUS: секунды. Общий поиск SDK идёт минутами, падает в модулях мыши и клавиатуры,
+// а модуль памяти без прав администратора зависает в нём и занимает шину памяти для всех программ. Поэтому им не пользуемся.
+static class AuraSdk {
+    const int Manual = 0;
+    static IAuraDevelopement sdk;
+    static readonly Dictionary<string, string> modules = new Dictionary<string, string> {
+        {"asus-vga", "AacVga.Hal.1"}, {"asus-keyboard", "ClaymoreKeyboard.Hal.1"}, {"asus-mouse", "RogMouse.Hal.1"}, {"asus-ram", "AacKingstonDram.Hal.1"},
+    };
+
+    public static bool Has(string id) { return Type.GetTypeFromProgID(modules[id]) != null; }
+
+    // null - устройства нет или модуль не ответил.
+    public static Light Find(string id) {
+        try {
+            var module = Type.GetTypeFromProgID(modules[id]);
+            var type = Type.GetTypeFromProgID("asus.aura.1");
+            if (module == null || type == null) return null;
+            if (sdk == null) {
+                sdk = (IAuraDevelopement)Activator.CreateInstance(type);
+                sdk.AURARequireToken(0);   // просим управление: без этого SDK молча выбрасывает цвета
+            }
+            var guid = module.GUID;
+            var all = sdk.EumerateDevicesFromHal(ref guid, 1);
+            if (Convert.ToInt32(Com.Get(all, "Count")) == 0) return null;
+            var device = Com.Get(all, "Item", 0);
+            Com.Call(device, "SetMode", Manual);
+            return new SdkLight(id, device);
+        } catch (Exception) {
+            return null;
+        }
+    }
+}
+
+// Оперативная память Kingston Fury. Её подсветка висит на шине памяти, куда ASUS пускает только с правами администратора.
+// Поэтому красит её отдельный помощник: он лежит в Program Files, где его не подменить, и запускается задачей Windows.
+// Обычный помощник (режим ram) передаёт ему цвета через именованный канал; ничего, кроме цветов, тот не принимает.
+static class Memory {
+    const string Id = "asus-ram", Task = "SmartHome Ambilight Memory", Version = "1";
+    const int Wait = 30000;
+    static readonly string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Task);
+    static readonly string exe = Path.Combine(folder, "asus-light.exe"), version = Path.Combine(folder, "version.txt");
+
+    static string User { get { using (var me = WindowsIdentity.GetCurrent()) return me.User.Value; } }
+    static string Pipe { get { return "SmartHomeAmbilight-ram-" + User; } }
+
+    static bool Installed { get { return File.Exists(exe) && File.Exists(version) && File.ReadAllText(version) == Version; } }
+
+    static int Tasks(string arguments) {
+        var file = Path.Combine(Environment.SystemDirectory, "schtasks.exe");
+        using (var process = Process.Start(new ProcessStartInfo(file, arguments) {UseShellExecute = false, CreateNoWindow = true})) {
+            process.WaitForExit();
+            return process.ExitCode;
+        }
+    }
+
+    // Обычный помощник: передаёт строки в обе стороны.
+    public static void Bridge(TextReader input, TextWriter output, Action<string> say) {
+        bool present = AuraSdk.Has(Id);
+        if (!present || !Installed || Tasks("/run /tn \"" + Task + "\"") != 0) {
+            if (present) say("setup " + Id);
+            say("ready");
+            while (input.ReadLine() != null) { }
+            return;
+        }
+        using (var pipe = new NamedPipeClientStream(".", Pipe, PipeDirection.InOut, PipeOptions.Asynchronous)) {
+            try { pipe.Connect(Wait); } catch (TimeoutException) { throw new Exception("помощник для памяти не запустился"); }
+            var back = new Thread(() => {
+                try {
+                    var reader = new StreamReader(pipe, new UTF8Encoding(false));
+                    string line;
+                    while ((line = reader.ReadLine()) != null) lock (output) { output.Write(line + "\n"); output.Flush(); }
+                } catch (Exception) { }
+                Process.GetCurrentProcess().Kill();   // помощник ушёл: программа запустит нас заново
+            }) {IsBackground = true};
+            back.Start();
+            var writer = new StreamWriter(pipe, new UTF8Encoding(false)) {AutoFlush = true, NewLine = "\n"};
+            string text;
+            while ((text = input.ReadLine()) != null) writer.WriteLine(text);
+        }
+    }
+
+    // Помощник с правами администратора: ждёт одного подключения от того же пользователя.
+    public static void Serve(Action<TextReader, TextWriter> work) {
+        var rights = new PipeSecurity();
+        rights.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(User), PipeAccessRights.ReadWrite | PipeAccessRights.CreateNewInstance, AccessControlType.Allow));
+        using (var pipe = new NamedPipeServerStream(Pipe, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 4096, 4096, rights)) {
+            var connected = pipe.BeginWaitForConnection(null, null);
+            if (!connected.AsyncWaitHandle.WaitOne(Wait)) return;
+            pipe.EndWaitForConnection(connected);
+            work(new StreamReader(pipe, new UTF8Encoding(false)), new StreamWriter(pipe, new UTF8Encoding(false)));
+        }
+    }
+
+    public static Light Find() {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            var light = AuraSdk.Find(Id);
+            if (light != null) return light;
+            Thread.Sleep(1000);
+        }
+        throw new Exception("память не ответила, ищу заново");
+    }
+
+    // Спрашивает разрешение Windows и повторяет ту же команду с правами администратора.
+    public static int Elevate(string command) {
+        var self = Assembly.GetExecutingAssembly().Location;
+        try {
+            using (var process = Process.Start(new ProcessStartInfo(self, command + " " + User) {Verb = "runas", UseShellExecute = true})) {
+                process.WaitForExit();
+                return process.ExitCode;
+            }
+        } catch (System.ComponentModel.Win32Exception) {
+            return 2;   // нажали "Нет"
+        }
+    }
+
+    // Возвращает код выхода: 0 - готово, 1 - ошибка, 3 - разрешение дал другой пользователь, под ним память не покрасить.
+    public static int Install(string user) {
+        if (user != User) return 3;
+        Remove();
+        Directory.CreateDirectory(folder);
+        File.Copy(Assembly.GetExecutingAssembly().Location, exe, true);
+        var plan = Path.Combine(folder, "task.xml");
+        File.WriteAllText(plan, @"<?xml version=""1.0"" encoding=""UTF-16""?>
+<Task version=""1.2"" xmlns=""http://schemas.microsoft.com/windows/2004/02/mit/task"">
+  <RegistrationInfo><Description>Подсветка оперативной памяти для SmartHome Ambilight</Description></RegistrationInfo>
+  <Principals><Principal id=""Author""><UserId>" + User + @"</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings><MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>5</Priority></Settings>
+  <Actions Context=""Author""><Exec><Command>""" + exe + @"""</Command><Arguments>ram-worker</Arguments></Exec></Actions>
+</Task>", Encoding.Unicode);
+        if (Tasks("/create /f /tn \"" + Task + "\" /xml \"" + plan + "\"") != 0) return 1;
+        File.Delete(plan);
+        File.WriteAllText(version, Version);
+        return 0;
+    }
+
+    public static int Remove() {
+        Tasks("/delete /f /tn \"" + Task + "\"");
+        foreach (var process in Process.GetProcessesByName("asus-light")) using (process) {
+            try {
+                if (!string.Equals(process.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase)) continue;
+                process.Kill();
+                process.WaitForExit(5000);
+            } catch (Exception) { }   // чужой процесс или уже вышел
+        }
+        foreach (var file in new[] {exe, version, Path.Combine(folder, "task.xml")}) if (File.Exists(file)) File.Delete(file);
+        if (Directory.Exists(folder) && Directory.GetFileSystemEntries(folder).Length == 0) Directory.Delete(folder);
+        return 0;
     }
 }
 
@@ -269,6 +526,18 @@ class Hid : IDisposable {
         return null;
     }
 
+    const int FeatureLength = 55;   // у помпы Cooler Master, другим устройствам эти отчёты не шлём
+    [DllImport("hid.dll")] static extern bool HidD_GetFeature(SafeFileHandle device, byte[] report, int length);
+    [DllImport("hid.dll")] static extern bool HidD_SetFeature(SafeFileHandle device, byte[] report, int length);
+
+    public byte[] GetFeature(byte id) {
+        var report = new byte[FeatureLength];
+        report[0] = id;
+        return HidD_GetFeature(io.SafeFileHandle, report, report.Length) ? report : null;
+    }
+
+    public bool SetFeature(byte[] report, int length) { return HidD_SetFeature(io.SafeFileHandle, report, length); }
+
     public void Dispose() { io.Dispose(); }
 }
 
@@ -328,22 +597,29 @@ static class ServiceActivity {
 }
 
 static class Program {
-    const int UsbRefresh = 2000;   // мс: повторяем цвет, если Armoury Crate его перебила
+    const int Refresh = 2000;       // мс: повторяем цвет, если Armoury Crate его перебила
+    const int RamRefresh = 5000;
+    const int RamPause = 300;       // мс: запись в память занимает 80 мс, а шину ждут и другие программы
     static readonly object gate = new object();
     static readonly Dictionary<string, string> wanted = new Dictionary<string, string>();
     static readonly AutoResetEvent wake = new AutoResetEvent(false);
     static volatile bool closing;
     static TextWriter output;
+    static TextReader input;
 
     static void Say(string text) {
         lock (output) { output.Write("\n@" + text + "\n"); output.Flush(); }   // модули ASUS могли не закончить строку
     }
 
+    static string NextLine() {
+        try { return input.ReadLine(); } catch (IOException) { return null; }   // канал оборвали
+    }
+
     // Храним только последний цвет: медленная клавиатура пропускает лишние кадры, а не копит их.
     static void Read() {
         string line;
-        while ((line = Console.In.ReadLine()) != null) {
-            if (!Regex.IsMatch(line, "^[a-z0-9-]+( [0-9a-f]{6}){1,32}$")) continue;
+        while ((line = NextLine()) != null) {
+            if (!Regex.IsMatch(line, "^[a-z0-9-]+( [0-9a-f]{6}){1,32}( @[0-9a-f]{2})?$")) continue;
             var space = line.IndexOf(' ');
             lock (gate) wanted[line.Substring(0, space)] = line.Substring(space + 1);
             wake.Set();
@@ -385,17 +661,22 @@ static class Program {
         var lights = new List<Light>();
         if (Hid.Find(KeyboardLight.Paths) != null) lights.Add(new KeyboardLight());
         if (Hid.Find(MouseLight.Paths) != null) lights.Add(new MouseLight());
+        if (Hid.Find(PumpRing.Paths) != null) lights.Add(new PumpRing());
         return lights;
     }
 
-    static List<Light> FindSdk(out object sdk, bool any) {
-        var type = Type.GetTypeFromProgID("aura.sdk.1");
-        if (type == null) throw new Exception("ASUS Aura SDK не установлен");
-        sdk = Activator.CreateInstance(type);
+    static List<Light> FindSdk(bool any) {
         var direct = FindHid().ConvertAll(l => l.Id);   // их ведёт режим hid
         var expected = Expected().FindAll(id => !direct.Contains(id));
+        var search = new List<string>(expected);
+        if (!search.Contains("asus-vga")) search.Add("asus-vga");
+        var lights = new List<Light>();
         for (int attempt = 1; ; attempt++) {
-            var lights = List(sdk, direct);
+            foreach (var id in search) {
+                if (closing || lights.Exists(l => l.Id == id)) continue;
+                var light = AuraSdk.Find(id);
+                if (light != null) lights.Add(light);
+            }
             var missing = expected.FindAll(id => !lights.Exists(l => l.Id == id));
             if (missing.Count == 0 || closing) return lights;
             if (attempt < 5) { Thread.Sleep(2000); continue; }
@@ -403,26 +684,6 @@ static class Program {
             if (any) return lights;
             throw new Exception("SDK показал не все устройства, ищу заново");
         }
-    }
-
-    static List<Light> List(object sdk, List<string> direct) {
-        var all = Com.Call(sdk, "Enumerate", 0u);
-        var lights = new List<Light>();
-        for (int i = 0, n = Convert.ToInt32(Com.Get(all, "Count")); i < n; i++) {
-            var device = Com.Get(all, "Item", i);
-            if (Convert.ToString(Com.Get(device, "Name")).StartsWith("WindowsLighting")) continue;   // дубли, цвет не меняют
-            string id;
-            switch (Convert.ToInt64(Com.Get(device, "Type")) & 0xFF000) {
-                case 0x20000: id = "asus-vga"; break;
-                case 0x80000: id = "asus-keyboard"; break;
-                case 0x90000: id = "asus-mouse"; break;
-                default: continue;   // память и монитор не трогаем, плату ведёт режим usb
-            }
-            if (direct.Contains(id)) continue;
-            if (lights.Exists(l => l.Id == id)) id += "-" + i;
-            lights.Add(new SdkLight(id, device));
-        }
-        return lights;
     }
 
     const int AwakeCheck = 15000;   // мс: чаще самого короткого таймера сна
@@ -515,37 +776,53 @@ static class Program {
     }
 
     static void Run(string mode, bool any) {
-        object sdk = null;
-        var lights = mode == "usb" ? FindUsb() : mode == "hid" ? FindHid() : FindSdk(out sdk, any);
+        bool ram = mode == "ram-worker";
+        var lights = ram ? new List<Light> {Memory.Find()} : mode == "usb" ? FindUsb() : mode == "hid" ? FindHid() : FindSdk(any);
         foreach (var light in lights) Say("device " + light.Id + " " + light.Count);
         Say("ready");
 
         var shown = new Dictionary<string, string>();
         while (!closing) {
-            bool signalled = wake.WaitOne(sdk == null ? UsbRefresh : Timeout.Infinite);
+            bool signalled = wake.WaitOne(ram ? RamRefresh : Refresh);
             foreach (var light in lights) {
                 if (closing) break;
                 string color, old;
                 lock (gate) if (!wanted.TryGetValue(light.Id, out color)) continue;
                 if (signalled && shown.TryGetValue(light.Id, out old) && old == color) continue;
-                light.Show(Parse(color));
+                int at = color.IndexOf(" @");
+                light.Level = at < 0 ? 255 : Convert.ToInt32(color.Substring(at + 2), 16);
+                light.Show(Parse(at < 0 ? color : color.Substring(0, at)));
                 shown[light.Id] = color;
             }
+            if (ram && !closing) Thread.Sleep(RamPause);
         }
+        foreach (var light in lights) light.Close();
     }
 
     [STAThread]
     static void Main(string[] args) {
+        if (args.Length > 0 && (args[0] == "ram-install" || args[0] == "ram-remove")) Environment.Exit(Setup(args));
         Start(args);
-        output.Flush();
+        try { output.Flush(); } catch (Exception) { }   // канал уже закрыт
         Process.GetCurrentProcess().Kill();   // обычный выход может зависнуть в чужих модулях и в открытом HID
+    }
+
+    // Без второго слова - просьба от программы: спрашиваем разрешение и ждём.
+    static int Setup(string[] args) {
+        try {
+            if (args.Length < 2) return Memory.Elevate(args[0]);
+            return args[0] == "ram-install" ? Memory.Install(args[1]) : Memory.Remove();
+        } catch (Exception) {
+            return 1;
+        }
     }
 
     static void Start(string[] args) {
         output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
+        input = Console.In;
         var mode = args.Length > 0 ? args[0] : "";
-        if (Array.IndexOf(new[] {"control", "usb", "hid", "sdk", "awake"}, mode) < 0) return;
-        new Thread(Read) {IsBackground = true}.Start();
+        if (Array.IndexOf(new[] {"control", "usb", "hid", "sdk", "awake", "ram", "ram-worker"}, mode) < 0) return;
+        if (!mode.StartsWith("ram")) new Thread(Read) {IsBackground = true}.Start();
         // Прошлый помощник может ещё минуту возвращать управление: перехватываем, не дожидаясь.
         if (mode == "control") {
             try {
@@ -561,7 +838,20 @@ static class Program {
                 while (!single.WaitOne(200)) if (closing) return;
             } catch (AbandonedMutexException) { }
             try {
-                if (mode == "awake") KeepAwake(args.Length > 1 ? args[1] : "");
+                if (mode == "ram") Memory.Bridge(input, output, Say);
+                else if (mode == "ram-worker") Memory.Serve((from, to) => {
+                    input = from;
+                    output = to;
+                    new Thread(Read) {IsBackground = true}.Start();
+                    try {
+                        Run(mode, false);
+                    } catch (IOException) {   // программа закрылась
+                    } catch (Exception e) {
+                        Say("error " + e.Message.Replace('\n', ' ').Replace('\r', ' '));
+                        Thread.Sleep(500);   // дать прочитать
+                    }
+                });
+                else if (mode == "awake") KeepAwake(args.Length > 1 ? args[1] : "");
                 else Run(mode, args.Length > 1 && args[1] == "any");
             } catch (Exception e) {
                 Say("error " + e.Message.Replace('\n', ' ').Replace('\r', ' '));

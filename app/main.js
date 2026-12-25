@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import QRCode from 'qrcode';
-import {AsusLights, runHelper} from '../asusAdapter/index.js';
+import {AsusLights, installMemory, runHelper} from '../asusAdapter/index.js';
 import {SleepGuard} from '../asusAdapter/sleep.js';
 import {Engine} from '../engine.js';
 import {LedStrip} from '../ledStripAdapter/index.js';
@@ -76,6 +76,8 @@ function asusHelper() {
     return target;
 }
 
+let asusExe = null;
+
 function loadAsus() {
     let devices = [];
     try {
@@ -89,7 +91,7 @@ function loadAsus() {
     } catch {
         // таймер сна не меняли
     }
-    const file = asusHelper();
+    const file = asusExe = asusHelper();
     const run = file && runHelper(file);
     const guard = new SleepGuard(run, sleep);
     guard.on('change', () => writeJson(sleepFile, guard.saved));
@@ -345,6 +347,11 @@ function start() {
     ipcMain.on('device:move', (_event, id, x, y) => moveDevice(id, x, y));
     ipcMain.on('device:place', (_event, id, sector) => placeDevice(id, sector));
     ipcMain.on('device:pc', (_event, id, change) => updatePcDevice(id, change));
+    ipcMain.handle('memory', async () => {
+        const error = await installMemory(asusExe);
+        if (!error) engine.asus.restart('ram');
+        return error;
+    });
     ipcMain.handle('remote', (_event, change) => changeRemote(change));
     ipcMain.on('device:identify', (_event, id) => engine.identify(id));
     ipcMain.on('autostart', (_event, on) => setAutostart(on === true));

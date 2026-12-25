@@ -278,6 +278,21 @@ function deviceDetails(device) {
     return more;
 }
 
+// Память красит отдельный помощник с правами администратора: ставим его один раз.
+function memorySetup() {
+    const box = Object.assign(document.createElement('div'), {className: 'setup'});
+    const note = Object.assign(document.createElement('p'), {className: 'note', textContent: 'Windows один раз спросит разрешение администратора'});
+    const add = button('Подключить оперативную память', async () => {
+        add.disabled = true;
+        const error = await lights.setupMemory();
+        add.disabled = false;
+        if (error) note.textContent = error;
+    });
+    note.setAttribute('role', 'status');
+    box.append(add, note);
+    return box;
+}
+
 function pcDetails(device, more, whereNow) {
     const row = Object.assign(document.createElement('div'), {className: 'row'});
     const blink = button('Мигнуть', () => lights.identify(device.id));
@@ -301,6 +316,7 @@ function pcDetails(device, more, whereNow) {
             label.append(input, part.connected ? part.name : `${part.name}: ${state.pc.searching ? 'ищу…' : 'нет связи'}`);
             more.append(label);
         }
+        if (device.parts && state.pc.memorySetup) more.append(memorySetup());
     }
     if (row.children.length) more.append(row);
     return more;
@@ -310,7 +326,7 @@ function renderList() {
     const {devices, settings} = state;
     $('empty').hidden = devices.length > 0;
     // Перерисовываем только при изменениях, чтобы не сбивать фокус и движение ползунка.
-    const key = JSON.stringify([state.pc.searching, selected, arranging, settings.power, devices.map(({x, y, ...rest}) => rest)]);
+    const key = JSON.stringify([state.pc.searching, state.pc.memorySetup, selected, arranging, settings.power, devices.map(({x, y, ...rest}) => rest)]);
     if (key !== listKey) {
         listKey = key;
         $('list').replaceChildren(...devices.map(device => {

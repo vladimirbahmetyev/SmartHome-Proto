@@ -12,7 +12,7 @@ import {RemoteServer, createToken} from '../remote/index.js';
 import {cleanOutside, hasIpHost, isPrivate} from '../remote/net.js';
 import {parseRouter} from '../remote/router.js';
 import {PassThrough} from 'node:stream';
-import {AsusLights} from '../asusAdapter/index.js';
+import {AsusLights, cleanAsusDevice} from '../asusAdapter/index.js';
 import {SleepGuard} from '../asusAdapter/sleep.js';
 import {DEFAULTS, screenToKeyboard, Engine, cleanSettings, screenToLight} from '../engine.js';
 
@@ -249,6 +249,45 @@ test('подсветка ПК: тумблер, цвета, исключение 
         assert.deepEqual(engine.state().devices.find(d => d.id === 'asus-pc').parts.map(d => d.used), [true, false]);
         const old = new AsusLights([{id: 'asus-board', sector: 'top'}, {id: 'asus-vga', sector: 'right'}]);
         assert.equal(old.placed[0].sector, 'right');   // переход со старой версии
+
+        assert.equal(cleanAsusDevice({id: 'asus-ring'}).part, true);   // кольцо помпы внутри корпуса
+
+        const inside = new AsusLights([], run);
+        inside.setEnabled(true);
+        const [hid, , ram] = started.slice(-3);
+        hid.stdout.write('@device asus-ring 1\n@ready\n');
+        ram.stdout.write('@setup asus-ram\n@ready\n');
+        await soon();
+        assert.equal(inside.memorySetup, true);
+        let time = 0;
+        inside.now = () => time;
+        const ringGets = async (rgb, live, text) => {
+            hid.text = '';
+            inside.show('asus-pc', rgb, live);
+            await soon();
+            assert.equal(hid.text, text && `asus-ring ${text}\n`);
+        };
+        await ringGets([255, 0, 0], false, 'ff0000');
+        await ringGets([250, 0, 0], true, 'fa0000 @ff');
+        await ringGets([220, 30, 0], true, '');            // мелкая перемена
+        await ringGets([0, 250, 0], true, '00fa00 @d2');   // частые перемены - слабее
+        for (let i = 0; i < 8; i++) inside.show('asus-pc', i % 2 ? [0, 250, 0] : [0, 0, 250], true);
+        await soon();
+        assert.ok(hid.text.endsWith('asus-ring 00fa00 @40\n'));
+        time = 10001;
+        await ringGets([0, 250, 0], true, '00fa00 @ff');   // успокоилось - полная яркость
+        await ringGets([0, 0, 255], false, '0000ff');
+
+        inside.restart('ram');   // помощника с правами поставили
+        assert.equal(ram.stdin.writableEnded, true);
+        const worker = started.at(-1);
+        worker.stdout.write('@device asus-ram 1\n@ready\n');
+        await soon();
+        assert.equal(inside.memorySetup, false);
+        inside.show('asus-pc', [0, 250, 0], true);
+        await soon();
+        assert.equal(worker.text, 'asus-ram 00fa00\n');
+        inside.close();
 
         sdk.emit('exit', 1);
         assert.equal(engine.state().devices.find(d => d.id === 'asus-mouse').connected, false);

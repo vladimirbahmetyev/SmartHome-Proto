@@ -5,7 +5,7 @@ import {clampPosition} from '../ledStripAdapter/index.js';
 
 const RESTART_MIN = 5000;
 const RESTART_MAX = 120000;
-const HELPERS = ['control', 'usb', 'hid', 'sdk'];   // управление подсветкой; плата с разъёмами; беспроводные мышь и клавиатура; видеокарта и остальное
+const HELPERS = ['control', 'usb', 'hid', 'sdk', 'ram'];   // управление подсветкой; плата с разъёмами; беспроводные мышь и клавиатура, кольцо помпы; видеокарта; память
 
 // Название и место на сцене для нового устройства, метры от центра экрана.
 const KNOWN = {
@@ -15,13 +15,22 @@ const KNOWN = {
     'asus-header2': ['Разъём 2'],
     'asus-header3': ['Разъём 3'],
     'asus-vga': ['Видеокарта'],
+    'asus-ring': ['Кольцо помпы'],
+    'asus-ram': ['Оперативная память'],
     'asus-keyboard': ['Клавиатура', 0, 0.48],
     'asus-mouse': ['Мышь', 0.38, 0.5],
 };
 
 // Всё, что внутри корпуса, на сцене одно устройство с общим местом и цветом.
 const CASE = 'asus-pc';
-const isCasePart = id => /^asus-(board|header|vga)/.test(id);
+const isCasePart = id => /^asus-(board|header|vga|ring|ram)/.test(id);
+
+// Помпа вспыхивает на каждую смену цвета. Из потока цветов экрана кольцу шлём только заметные перемены,
+// а пока они частые, светим слабее, чтобы вспышки не бросались в глаза.
+const RING = 'asus-ring';
+const RING_STEP = 40;          // из 255, по самому изменившемуся каналу
+const RING_WINDOW = 10000;     // мс, за которые считаем перемены
+const RING_LEVELS = [255, 255, 210, 170, 130, 95, 64];   // яркость при 0, 1, 2... переменах; дальше последняя
 
 export const isKeyboard = id => id.startsWith('asus-keyboard');
 
@@ -46,8 +55,11 @@ const hex = rgb => rgb.map(c => Math.min(255, Math.max(0, Math.round(c))).toStri
 // Подсветка ПК на устройствах ASUS. Работу делают процессы-помощники (native/asus-light.cs).
 export class AsusLights extends EventEmitter {
     #run;
-    #helpers = new Map();   // режим -> {child, ids, delay, timer, error, settled, missing, any}
+    #helpers = new Map();   // режим -> {child, ids, delay, timer, error, settled, missing, any, setup}
     #sent = new Map();      // id -> последний отправленный цвет
+
+    #ring = {rgb: null, changes: []};   // последний цвет экрана на кольце и время перемен
+    now = () => performance.now();
 
     // run(mode, any) запускает помощника и возвращает процесс.
     constructor(devices = [], run = null) {
@@ -90,25 +102,47 @@ export class AsusLights extends EventEmitter {
         this.emit('change');
     }
 
+    // Память есть, но помощника с правами администратора для неё ещё не поставили.
+    get memorySetup() { return this.enabled && !!this.#helpers.get('ram')?.setup; }
+
     // После сна USB-контроллер забывает режим: подключаемся к нему заново.
-    wake() {
+    wake() { this.restart('usb'); }
+
+    restart(mode) {
         if (!this.enabled) return;
-        this.#stop('usb');
-        this.#start('usb');
+        this.#stop(mode);
+        this.#start(mode);
+        this.emit('change');
     }
 
-    // Один цвет [r, g, b] или список цветов зон слева направо.
-    show(id, rgb) {
+    // Один цвет [r, g, b] или список цветов зон слева направо. live - цвета экрана, идут потоком.
+    show(id, rgb, live = false) {
         if (id === CASE) {
-            this.parts.filter(d => d.used).forEach(d => this.show(d.id, rgb));
+            this.parts.filter(d => d.used).forEach(d => this.show(d.id, rgb, live));
             return;
         }
-        const color = (Array.isArray(rgb[0]) ? rgb : [rgb]).map(hex).join(' ');
+        const color = id === RING ? this.#ringColor(rgb, live) : (Array.isArray(rgb[0]) ? rgb : [rgb]).map(hex).join(' ');
         if (this.#sent.get(id) === color) return;
         const helper = [...this.#helpers.values()].find(h => h.child && h.ids.has(id));
         if (!helper) return;
         this.#sent.set(id, color);
         helper.child.stdin.write(`${id} ${color}\n`);
+    }
+
+    #ringColor(rgb, live) {
+        const ring = this.#ring;
+        if (!live) {
+            this.#ring = {rgb: null, changes: []};
+            return hex(rgb);
+        }
+        const now = this.now();
+        ring.changes = ring.changes.filter(at => now - at < RING_WINDOW);
+        if (!ring.rgb || rgb.some((c, i) => Math.abs(c - ring.rgb[i]) >= RING_STEP)) {
+            ring.rgb = [...rgb];
+            ring.changes.push(now);
+        }
+        const level = RING_LEVELS[Math.min(ring.changes.length, RING_LEVELS.length - 1)];
+        return `${hex(ring.rgb)} @${level.toString(16).padStart(2, '0')}`;
     }
 
     close() {
@@ -119,7 +153,7 @@ export class AsusLights extends EventEmitter {
 
     // any - согласны и на неполный список устройств: повторный поиск уже не помог.
     #start(mode, delay = RESTART_MIN, any = false) {
-        const helper = {child: null, ids: new Set(), delay, timer: null, error: null, settled: false, missing: false, any};
+        const helper = {child: null, ids: new Set(), delay, timer: null, error: null, settled: false, missing: false, any, setup: false};
         this.#helpers.set(mode, helper);
         const child = helper.child = this.#run(mode, any);
         let tail = '';
@@ -158,7 +192,7 @@ export class AsusLights extends EventEmitter {
     }
 
     #onLine(helper, line) {
-        const [, command, rest] = /^@(device|ready|error|missing)\s*(.*)$/.exec(line) ?? [];
+        const [, command, rest] = /^@(device|ready|error|missing|setup)\s*(.*)$/.exec(line) ?? [];
         if (command === 'device') {
             const id = rest.split(' ')[0];
             const device = cleanAsusDevice({id});
@@ -173,6 +207,8 @@ export class AsusLights extends EventEmitter {
             helper.settled = true;
             helper.delay = RESTART_MIN;
             this.emit('change');
+        } else if (command === 'setup') {
+            helper.setup = true;
         } else if (command === 'missing') {
             helper.missing = true;
         } else if (command === 'error') {
@@ -182,3 +218,12 @@ export class AsusLights extends EventEmitter {
 }
 
 export const runHelper = file => (mode, any) => spawn(file, any ? [mode, any === true ? 'any' : any] : [mode], {windowsHide: true, detached: true, stdio: ['pipe', 'pipe', 'ignore']});
+
+const SETUP_ERRORS = {2: 'Windows не получила разрешения', 3: 'Разрешение должен дать тот же пользователь, который запустил программу'};
+
+// Ставит помощника для памяти, Windows спросит разрешение. Возвращает текст ошибки или null.
+export const installMemory = file => new Promise(resolve => {
+    const child = spawn(file, ['ram-install'], {stdio: 'ignore'});
+    child.on('error', error => resolve(error.message));
+    child.on('exit', code => resolve(code === 0 ? null : SETUP_ERRORS[code] ?? 'Не удалось подключить память'));
+});

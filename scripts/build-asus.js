@@ -5,5 +5,5 @@ import path from 'node:path';
 
 const csc = path.join(process.env.WINDIR, 'Microsoft.NET/Framework64/v4.0.30319/csc.exe');
 fs.mkdirSync('build/Release', {recursive: true});
-execFileSync(csc, ['/nologo', '/optimize', '/codepage:65001', '/target:exe', '/platform:x64',
+execFileSync(csc, ['/nologo', '/optimize', '/codepage:65001', '/target:winexe', '/platform:x64',
     '/out:build\\Release\\asus-light.exe', 'native\\asus-light.cs'], {stdio: 'inherit'});

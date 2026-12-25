@@ -219,7 +219,7 @@ export class Engine extends EventEmitter {
         return {
             settings: {...this.settings},
             screen: screenSize(this.settings.screenInches, this.#aspect),
-            pc: {available: this.asus.available, searching: this.asus.searching, errors: this.asus.errors},
+            pc: {available: this.asus.available, searching: this.asus.searching, errors: this.asus.errors, memorySetup: this.asus.memorySetup},
             devices: [...this.devices.map(({id, name, ip, version, x, y, sector}) => {
                 const lamp = this.strip.lamps.get(id);
                 return {id, name, ip, version, x, y, sector, connected: !!lamp?.connected, turnedOffOutside: !!lamp?.turnedOffOutside, used: true};
@@ -283,7 +283,7 @@ export class Engine extends EventEmitter {
             zone.white = light.white;
             if (this.#identifying.has(device.id)) continue;
             if (isKeyboard(device.id)) this.asus.show(device.id, screenToKeyboard(zone.current, settings));
-            else if (this.#isPc(device.id)) this.asus.show(device.id, pcColor(light));
+            else if (this.#isPc(device.id)) this.asus.show(device.id, pcColor(light), true);
             else this.strip.lamps.get(device.id).apply(light.white ? whiteState(light.v * WHITE_SCALE) : colourState(light));
         }
         this.emit('preview', this.#preview());

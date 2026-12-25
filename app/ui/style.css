@@ -130,6 +130,7 @@ section { display: flex; flex-direction: column; gap: 16px; }
 .lamp.keyboard.dark .dot { background: #2b2d34; }
 #light { overflow-y: auto; scrollbar-width: thin; }
 .part { display: flex; align-items: center; gap: 8px; }
+.setup { display: grid; gap: 6px; justify-items: start; }
 .part input { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); }
 #list li.unused .head { opacity: .6; }
 .name { font: inherit; width: 100%; padding: 5px 8px; border-radius: 5px; border: 1px solid var(--line); background: var(--bg); color: var(--text); user-select: text; }
